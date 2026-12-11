@@ -724,16 +724,30 @@ function plural(w, n = 2) {
   if (n <= 1) return w;
   if (/[^aeiou]y$/.test(w)) return w.replace(/y$/, 'ies');
   if (/(tomato|potato|mango)$/.test(w)) return w + 'es';
+  if (/(leaf|loaf|half)$/.test(w)) return w.replace(/f$/, 'ves');
   if (/(ch|sh|s|x|z)$/.test(w)) return w + 'es';
   return w + 's';
 }
+/** Items bought by weight/volume that read naturally in the plural ("1 cup black beans") */
+const BULK_PLURAL = /\b(bean|chickpea|lentil|walnut|pecan|almond|peanut|cashew|pistachio|hazelnut|nut|seed|berry|strawberry|blueberry|raspberry|blackberry|cranberry|cherry|grape|raisin|date|olive|caper|kernel|flake|leaf|chip|crumb|oat|sprout|tomato|mushroom|prawn|scallop|clam|mussel|thigh|breast|wing|drumstick|fillet|rib|chop|cutlet|meatball|dumpling|noodle|potato|carrot|green bean|onion|shallot|apple|pear|plum|peach|lime|lemon|egg)$/;
 const SKIP_KEYS = new Set(['water','ice','ice water','tap water','ice cube']);
+/* Words that describe how an item is bought or prepped, not what it is ("unsweetened", "low-sodium", "frozen"…) */
+const KEY_DROP = /\b(un[a-z]+ed|[a-z]+-free|(?:full|low|non|reduced|less)[- ]?(?:fat|sodium|sugar)|nonfat|extra[- ]lean|lean|bone-in|skin-on|skin-off|(?:thick|thin|center)[- ]cut|canned|jarred|frozen|thawed|store[- ]bought|homemade|plain|pure|natural|toasted|dried|dry|uncooked|(?:good|high)[- ]quality|bite[- ]sized?|kosher|fine|coarse|pitted|seeded|deveined|chilled|squeezed|pressed|sifted|loosely|firmly|lightly)\b/g;
 function normKey(name) {
   let s = String(name || '').toLowerCase().replace(/&/g, ' and ').replace(/\([^)]*\)/g, ' ');
-  const clean = part => part.replace(DESC_RE, ' ').replace(/\bof\b/g, ' ').replace(/[^\p{L}\p{N}\s'-]/gu, ' ').replace(/\s+/g, ' ').trim();
-  s = s.split(/,| or /).find(part => clean(part)) || '';
-  s = s.replace(DESC_RE, ' ').replace(/\bof\b/g, ' ').replace(/[^\p{L}\p{N}\s'-]/gu, ' ').replace(/\s+/g, ' ').trim();
+  const clean = part => part.replace(DESC_RE, ' ').replace(KEY_DROP, ' ').replace(/\bof\b/g, ' ').replace(/[^\p{L}\p{N}\s'-]/gu, ' ').replace(/\s+/g, ' ').trim();
+  // "unsweetened, full-fat coconut milk" → skip parts that are only descriptions
+  const parts = s.split(',').map(part => part.split(/\s+or\s+/).map(clean).filter(Boolean));
+  // "vegetable or chicken stock" → "vegetable stock"; "store-bought or homemade pesto" → "pesto"
+  const alts = parts.find(x => x.length) || [];
+  s = alts[0] || '';
+  if (alts.length > 1) {
+    const later = alts.find((x, i) => i > 0 && !/^(\d|a |an )/.test(x)) || '';
+    s = !alts[0].includes(' ') && later.includes(' ') ? alts[0] + ' ' + later.split(' ').slice(1).join(' ') : alts[0];
+  }
+  s = s.replace(/\bground (black|white) pepper/g, '$1 pepper').replace(/\s+/g, ' ').trim();
   if (!s) return '';
+  if (/^salt and (black )?pepper$/.test(s)) return 'salt and pepper';
   if (KEY_ALIAS[s]) return KEY_ALIAS[s];
   const words = s.split(' ');
   words[words.length - 1] = singular(words[words.length - 1]);
@@ -869,8 +883,12 @@ function catOf(key) { for (const [id, , re] of CATS) if (re.test(key)) return id
 function combine(sources, extras = []) {
   const groups = new Map();
   for (const { recipe, mult } of sources) {
-    for (const ing of recipe.ingredients || []) {
-      if (ing.header || !ing.name) continue;
+    for (const stored of recipe.ingredients || []) {
+      if (stored.header) continue;
+      // re-read the original line so recipes saved before a parser fix still list correctly
+      const fresh = stored.raw ? parseIngredient(stored.raw) : null;
+      const ing = fresh && fresh.name ? fresh : stored;
+      if (!ing.name) continue;
       const key = normKey(ing.name);
       if (!key || SKIP_KEYS.has(key)) continue;
       let g = groups.get(key);
@@ -881,7 +899,7 @@ function combine(sources, extras = []) {
   }
   const items = [...groups.values()].map(g => {
     const s = summarize(g.key, g.entries);
-    return { key: g.key, name: cap(s.count > 1 ? plural(g.key) : g.key), cat: catOf(g.key), sources: g.sources, ...s };
+    return { key: g.key, name: cap(s.count > 1 || (!s.count && BULK_PLURAL.test(g.key)) ? plural(g.key) : g.key), cat: catOf(g.key), sources: g.sources, ...s };
   });
   for (const x of extras) {
     const key = 'x:' + x.id;

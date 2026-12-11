@@ -1,6 +1,6 @@
 // Kitchen Book service worker: makes the app open offline.
 // Bump VERSION whenever you change index.html so phones pick up the update.
-const VERSION = 'kitchen-book-v10';
+const VERSION = 'kitchen-book-v11';
 const SHELL = ['./', './index.html', './manifest.json', './icon.svg', './icon-192.png', './icon-512.png', './apple-touch-icon.png'];
 
 self.addEventListener('install', e => {
