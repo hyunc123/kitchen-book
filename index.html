@@ -468,12 +468,54 @@ const isHeaderLine = c => {
   if (QTY_RE.test(normFracs(c))) return false;
   return (/:$/.test(c) && c.length <= 45) || (/^for (the )?[a-z ]+$/i.test(c) && c.length <= 40);
 };
+/* ---------- one line, several ingredients ---------- */
+let FOOD_ONE = null;
+function isFoodItem(text) {
+  const k = normKey(parseIngredient(text).name);
+  if (!k) return false;
+  FOOD_ONE ||= new RegExp(`\\b(?:${FOOD_WORDS.join('|')})\\b`, 'i');
+  return FOOD_ONE.test(k) || catOf(k) !== 'other';
+}
+const ING_TAIL = /\s+((?:for|to) (?:serving|serve|garnish|garnishing|topping)|to taste|optional|as needed)\.?$/i;
+/** "¼ cup basil and 1/4 cup cilantro" → two lines; "Kosher salt, black pepper, and cooked rice for serving" → three. */
+function splitIngredientLine(line) {
+  const c = String(line || '').trim();
+  if (!c) return [];
+  // 1) a second amount starts a second ingredient: "… and 1/4 cup cilantro", "…, 2 eggs", "… plus 1 egg yolk"
+  const QSTART = String.raw`(?:\d|[½¼¾⅓⅔⅛⅜⅝⅞]|(?:one|two|three|four|a pinch|a handful|a few|a couple|a dash|a splash)\s)`;
+  const pieces = c.split(new RegExp(String.raw`\s*(?:,\s*(?:and\s+|plus\s+)?|\s(?:and|plus|&)\s+)(?=` + QSTART + ')', 'i'));
+  let out = [];
+  for (const piece of pieces) {
+    const ok = out.length && parseIngredient(piece).qty != null && isFoodItem(piece);
+    if (ok) out.push(piece.trim()); else if (out.length) out[out.length - 1] += (/^[,\s]/.test(piece) ? '' : ' and ') + piece; else out.push(piece.trim());
+  }
+  if (out.length > 1) return out.flatMap(splitIngredientLine);
+  // 2) ", plus lime wedges for serving" → a second item when it names a food
+  const plus = c.match(/^(.*?[^,\s])\s*,?\s+plus\s+(?!more\b|extra\b|additional\b)([a-z].*)$/i);
+  if (plus && parseIngredient(plus[1]).name && isFoodItem(plus[2])) return [plus[1].trim(), plus[2].trim()];
+  // 3) a list with no amounts: "Kosher salt, black pepper, and cooked rice for serving"
+  const tail = c.match(ING_TAIL);
+  const body = (tail ? c.slice(0, tail.index) : c).replace(/[,\s]+$/, '');
+  if (parseIngredient(c).qty == null && body.includes(',') && !/\sor\s/i.test(body)) {
+    const items = body.split(/\s*,\s*(?:and\s+)?|\s+and\s+/i).map(x => x.trim()).filter(Boolean);
+    if (items.length >= 2 && items.every(isFoodItem)) return items.map((x, i) => i === items.length - 1 && tail ? `${x} ${tail[1]}` : x);
+  }
+  return [c];
+}
+/** Split stored ingredients that hold several items (recipes saved before splitting existed). */
+function expandIngredients(list) {
+  return (list || []).flatMap(i => {
+    if (!i || i.header || !i.raw) return [i];
+    const parts = splitIngredientLine(i.raw);
+    return parts.length > 1 ? parts.map(parseIngredient) : [i];
+  });
+}
 function parseIngredientBlock(text) {
   return String(text || '').split(/\r?\n/).map(l => l.trim()).filter(l => cleanLine(l)).map(l => {
     const c = cleanLine(l);
-    if (isHeaderLine(c)) return { header: c.replace(/:$/, '') };
-    return parseIngredient(c);
-  });
+    if (isHeaderLine(c)) return [{ header: c.replace(/:$/, '') }];
+    return splitIngredientLine(c).map(parseIngredient);
+  }).flat();
 }
 const stripStepNum = s => s.replace(/^(?:step\s*)?\d+\s*[.):\-–]\s*/i, '').replace(/^step\s*\d+\s*/i, '').trim();
 function parseStepsBlock(text) {
@@ -883,7 +925,7 @@ function catOf(key) { for (const [id, , re] of CATS) if (re.test(key)) return id
 function combine(sources, extras = []) {
   const groups = new Map();
   for (const { recipe, mult } of sources) {
-    for (const stored of recipe.ingredients || []) {
+    for (const stored of expandIngredients(recipe.ingredients)) {
       if (stored.header) continue;
       // re-read the original line so recipes saved before a parser fix still list correctly
       const fresh = stored.raw ? parseIngredient(stored.raw) : null;
@@ -1033,7 +1075,7 @@ function viewRecipes() {
 function ingHtml(i, mult) {
   if (i.header) return `<div class="ing-h">${esc(i.header)}</div>`;
   let body;
-  if (i.qty == null) body = esc(i.raw || i.name);
+  if (i.qty == null) body = esc(cap(i.raw || i.name));
   else {
     const q = i.qty * mult;
     const amt = mult !== 1 && i.unit ? niceQty(q, i.unit) : fmt(q) + (i.unit ? ' ' + unitLabel(i.unit, q) : '');
@@ -1046,7 +1088,8 @@ function viewRecipe(id) {
   if (!r) return `<div class="wrap"><div class="empty"><div class="big">🍽️</div><h3>Recipe not found</h3><a class="btn" href="#/recipes">Back to recipes</a></div></div>`;
   if (S.detail.id !== id) S.detail = { id, mult: 1 };
   const mult = S.detail.mult;
-  const keys = new Set((r.ingredients || []).filter(i => i.name).map(i => normKey(i.name)));
+  const ings = expandIngredients(r.ingredients);
+  const keys = new Set(ings.filter(i => i.name).map(i => normKey(i.name)));
   const servings = r.servings ? Math.round(r.servings * mult * 10) / 10 : null;
   const inList = !!S.grocery.sel[id];
   const src = safeUrl(r.sourceUrl);
@@ -1072,7 +1115,7 @@ function viewRecipe(id) {
     </div>
     ${mult !== 1 ? `<div class="scaled">${ic(P.users, 18)}<span>${r.servings ? `Scaled for <b>${esc(fmt(servings))} servings</b> (recipe makes ${esc(fmt(r.servings))})` : `Scaled <b>×${esc(fmt(mult))}</b>`}. Changed amounts are <b class="sc">highlighted</b>.</span><button data-act="dreset">Reset</button></div>` : ''}
     <section class="sect"><h2>Ingredients</h2>
-      ${(r.ingredients || []).length ? r.ingredients.map(i => ingHtml(i, mult)).join('') : '<p class="muted">No ingredients yet.</p>'}
+      ${ings.length ? ings.map(i => ingHtml(i, mult)).join('') : '<p class="muted">No ingredients yet.</p>'}
     </section>
     <section class="sect"><h2>Steps</h2>
       ${(r.steps || []).length ? r.steps.map((s, i) => `<div class="step" data-act="stepdone"><span class="n">${i + 1}</span><div>${scaleStep(s, mult, keys)}</div></div>`).join('') : '<p class="muted">No steps yet.</p>'}
@@ -1102,7 +1145,7 @@ const blankDraft = () => ({ id: null, paste: '', title: '', sourceUrl: '', prep:
 function fromRecipe(r) {
   return {
     id: r.id, paste: '', title: r.title || '', sourceUrl: r.sourceUrl || '', prep: fmtMin(r.prepMin), cook: fmtMin(r.cookMin),
-    servings: r.servings ?? '', ingText: (r.ingredients || []).map(i => i.header ? i.header + ':' : i.raw).join('\n'),
+    servings: r.servings ?? '', ingText: expandIngredients(r.ingredients).map(i => i.header ? i.header + ':' : i.raw).join('\n'),
     stepsText: (r.steps || []).join('\n'), notes: r.notes || '', tags: [...(r.tags || [])], photo: r.photo || '', newTag: ''
   };
 }
@@ -1959,7 +2002,7 @@ async function init() {
   render();
   if ('serviceWorker' in navigator && /^https?:$/.test(location.protocol)) navigator.serviceWorker.register('sw.js').catch(() => {});
 }
-window.KB = { ingredientsFromSteps, normMarkers, Sync, scaleStep, niceQty, stepServings, parseRecipeText, parseIngredient, parseIngredientBlock, normKey, summarize, combine, fmt, parseDuration, S };
+window.KB = { splitIngredientLine, expandIngredients, ingredientsFromSteps, normMarkers, Sync, scaleStep, niceQty, stepServings, parseRecipeText, parseIngredient, parseIngredientBlock, normKey, summarize, combine, fmt, parseDuration, S };
 init();
 </script>
 </body>
