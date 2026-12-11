@@ -1572,6 +1572,8 @@ const Sync = {
     for (const r of S.recipes) this.local['r:' + r.id] = { u: r.updatedAt || now };
     for (const t of S.tags) this.local['t:' + t.id] = { u: now };
     this.local.pantry = { u: now }; this.local.grocery = { u: now };
+    // starter recipes deleted before sync was on: share the deletion so other devices drop theirs
+    for (const r of samples()) if (!byId(r.id)) this.local['r:' + r.id] = { u: now, d: true };
     await this.enable(code);
   },
   /** Other devices: join with a code. The synced book wins; anything only on this device is added to it. */
@@ -1581,7 +1583,11 @@ const Sync = {
     const { idx } = await this.api({ op: 'index', id: this.id });
     if (!idx || !Object.keys(idx).length) throw new Error('No synced book found for that code — check it for typos');
     this.local = {}; this.synced = {};
-    for (const k of this.localKeys()) this.local[k] = { u: 1 };
+    for (const k of this.localKeys()) {
+      // starter recipes join only if the synced book still has them; otherwise drop them here instead of re-uploading
+      if (k.startsWith('r:r-sample-') && !idx[k]) { await DB.del('recipes', k.slice(2)); S.recipes = S.recipes.filter(r => 'r:' + r.id !== k); continue; }
+      this.local[k] = { u: 1 };
+    }
     await this.enable(code);
   },
   async enable(code) {
