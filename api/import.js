@@ -199,16 +199,61 @@ function extract(html, pageUrl) {
 }
 
 /* ---------------- TikTok ---------------- */
+const TT_ID = /(?:\/(?:video|photo|v)\/|[?&](?:share_item_id|item_id)=)(\d{6,})/;
+const TT_FULL = /https?:\\?\/\\?\/(?:www\.|m\.)?tiktok\.com\\?\/@[\w.-]+\\?\/(?:video|photo)\\?\/\d+/;
+/** Find the post's caption inside a TikTok page (embedded app data first, then meta tags). */
+function ttCaptionFromHtml(html) {
+  const blob = (id) => { const m = html.match(new RegExp(`<script[^>]*id=["']${id}["'][^>]*>([\\s\\S]*?)</script>`, 'i')); try { return m && JSON.parse(m[1]); } catch { return null; } };
+  const found = [];
+  const walk = (o, depth) => {
+    if (!o || typeof o !== 'object' || depth > 9 || found.length) return;
+    if (typeof o.desc === 'string' && o.desc.trim() && (o.id || o.author || o.video || o.imagePost)) { found.push(o.desc); return; }
+    for (const v of Object.values(o)) walk(v, depth + 1);
+  };
+  for (const id of ['__UNIVERSAL_DATA_FOR_REHYDRATION__', 'SIGI_STATE', '__NEXT_DATA__']) { const j = blob(id); if (j) walk(j, 0); if (found.length) return found[0].trim(); }
+  const d = meta(html, 'og:description') || meta(html, 'description') || meta(html, 'twitter:description');
+  if (!d) return '';
+  const q = d.match(/[“"]([\s\S]{8,})[”"]/); // “12K likes, 40 comments. TikTok video from X: "caption"”
+  return decode(q ? q[1] : d).trim();
+}
 async function tiktok(u) {
-  let full = u.href;
-  if (!/\/(video|photo)\/\d+/.test(u.pathname)) full = (await safeFetch(u.href, { resolveOnly: true })).url; // vm.tiktok.com short links
-  const m = full.match(/tiktok\.com\/(@[^/?#]+)\/(?:video|photo)\/(\d+)/);
-  const canonical = m ? `https://www.tiktok.com/${m[1]}/video/${m[2]}` : full.split('?')[0];
-  const { buf } = await safeFetch('https://www.tiktok.com/oembed?url=' + encodeURIComponent(canonical), { accept: 'application/json', max: 512 * 1024 });
-  let d;
-  try { d = JSON.parse(buf.toString('utf8')); } catch { throw httpErr(502, 'TikTok didn’t share the caption — paste it instead'); }
-  if (!d || !d.title) throw httpErr(404, 'That TikTok has no caption to read — paste the recipe instead');
-  return { kind: 'caption', text: decode(d.title), author: d.author_name || '', image: d.thumbnail_url || '', sourceUrl: canonical };
+  const t0 = Date.now(), tried = [];
+  const timeLeft = () => Date.now() - t0 < 7000;
+  let full = u.href, html = '';
+  if (!TT_ID.test(full)) { // short links: www.tiktok.com/t/…, vm.tiktok.com/…, vt.tiktok.com/…
+    try { const pg = await safeFetch(u.href, { accept: 'text/html,*/*;q=0.8' }); full = pg.url; html = pg.buf.toString('utf8'); }
+    catch (e) { tried.push('open link: ' + e.message); }
+    if (!TT_ID.test(full)) {
+      const m = html.match(TT_FULL) || html.match(/<link[^>]+rel=["']canonical["'][^>]+href=["']([^"']+)/i);
+      if (m) full = (m[1] || m[0]).replace(/\\\//g, '/');
+    }
+  }
+  const id = (full.match(TT_ID) || [])[1];
+  const user = (full.match(/tiktok\.com\/(@[^/?#]+)/) || [])[1];
+  const kind = /\/photo\//.test(full) ? 'photo' : 'video';
+  const canonical = id && user ? `https://www.tiktok.com/${user}/${kind}/${id}` : full.split('?')[0];
+  tried.push('resolved to ' + canonical);
+  const cands = [...new Set([canonical, id && user ? `https://www.tiktok.com/${user}/${kind === 'photo' ? 'video' : 'photo'}/${id}` : '', u.href].filter(Boolean))];
+  let thumb = '', author = '';
+  for (const c of cands) {
+    if (!timeLeft()) break;
+    try {
+      const { buf } = await safeFetch('https://www.tiktok.com/oembed?url=' + encodeURIComponent(c), { accept: 'application/json', max: 512 * 1024 });
+      const d = JSON.parse(buf.toString('utf8'));
+      thumb ||= d.thumbnail_url || ''; author ||= d.author_name || '';
+      if (d && typeof d.title === 'string' && d.title.trim()) return { kind: 'caption', text: decode(d.title), author: d.author_name || '', image: d.thumbnail_url || '', sourceUrl: canonical };
+      tried.push('oembed ' + c.replace('https://www.tiktok.com', '') + ': empty');
+    } catch (e) { tried.push('oembed ' + c.replace('https://www.tiktok.com', '') + ': ' + e.message); }
+  }
+  // Backup: read the caption from the post page itself.
+  let text = html ? ttCaptionFromHtml(html) : '';
+  if (!text && canonical !== u.href && timeLeft()) {
+    try { const pg = await safeFetch(canonical, { accept: 'text/html,*/*;q=0.8' }); html = pg.buf.toString('utf8'); text = ttCaptionFromHtml(html); }
+    catch (e) { tried.push('open post: ' + e.message); }
+  }
+  if (text) return { kind: 'caption', text, author, image: thumb || abs(meta(html, 'og:image'), canonical), sourceUrl: canonical };
+  tried.push('page: no caption found');
+  throw Object.assign(httpErr(404, 'Couldn’t get this TikTok’s caption — paste it instead'), { detail: tried.join(' · ') });
 }
 
 /* ---------------- handler ---------------- */
@@ -244,8 +289,8 @@ async function handler(req, res) {
     return send(200, out);
   } catch (e) {
     const timeout = e && (e.name === 'TimeoutError' || e.name === 'AbortError');
-    return send(e.status || (timeout ? 504 : 502), { error: e.status ? e.message : timeout ? 'The website took too long to answer' : 'Couldn’t read that link' });
+    return send(e.status || (timeout ? 504 : 502), { error: e.status ? e.message : timeout ? 'The website took too long to answer' : 'Couldn’t read that link', ...(e.detail ? { detail: e.detail } : {}) });
   }
 }
 module.exports = handler;
-module.exports._test = { extract, isoMinutes, isPrivateIp, assertPublic, decode, clean };
+module.exports._test = { tiktok, ttCaptionFromHtml, extract, isoMinutes, isPrivateIp, assertPublic, decode, clean };
