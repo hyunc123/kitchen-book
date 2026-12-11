@@ -495,7 +495,7 @@ function splitInline(str) {
 function parseRecipeText(text) {
   const res = { title: '', sourceUrl: '', prepMin: null, cookMin: null, servings: null, ingText: '', steps: [], notes: '', hashtags: [], urlOnly: false };
   if (!text || !text.trim()) return res;
-  text = String(text).replace(/\r/g, '');
+  text = String(text).replace(/\r/g, '').replace(/(^|[\s(<])(www\.[\w-]+(?:\.[\w-]+)+[^\s<>"')]*)/gi, '$1https://$2');
   const urls = text.match(URL_RE) || [];
   if (urls.length) res.sourceUrl = urls[0].replace(/[.,;!?]+$/, '');
   res.hashtags = [...new Set((text.match(HASH_RE) || []).map(h => h.slice(1).toLowerCase()))];
@@ -1095,7 +1095,9 @@ async function fetchLink(url) {
   let r;
   try { r = await fetch('api/import?url=' + encodeURIComponent(url), { headers: { accept: 'application/json' } }); }
   catch { return { error: navigator.onLine ? 'Couldn’t reach the link reader' : 'You’re offline — paste the recipe text instead' }; }
-  if (r.status === 404 || r.status === 405 || !/json/.test(r.headers.get('content-type') || '')) return null; // not hosted on Vercel
+  const isJson = /json/.test(r.headers.get('content-type') || '');
+  if (!isJson && (r.status === 404 || r.status === 405)) return { missing: true }; // no api/import.js on this site
+  if (!isJson) return { error: `The link reader had a problem (error ${r.status}) — paste the recipe text instead` };
   const data = await r.json().catch(() => null);
   if (!r.ok || !data) return { error: (data && data.error) || 'Couldn’t read that link' };
   return data;
@@ -1117,13 +1119,14 @@ async function importPhoto(url) {
 async function applyParsed(btn) {
   if (!D.paste.trim()) { toast('Paste some recipe text or a link first'); return; }
   const p = parseRecipeText(D.paste);
-  if (p.urlOnly && canReadLinks()) {
+  const linkOnly = !!p.sourceUrl && !p.ingText && !p.steps.length; // a link, maybe with a title or share text
+  if (linkOnly && canReadLinks()) {
     const label = btn ? btn.innerHTML : '';
     if (btn) { btn.disabled = true; btn.innerHTML = `${ic(P.sparkle, 20)} Reading the link…`; }
     let data;
     try { data = await fetchLink(p.sourceUrl); }
     finally { if (btn && btn.isConnected) { btn.disabled = false; btn.innerHTML = label; } }
-    if (data && !data.error) {
+    if (data && !data.error && !data.missing) {
       if (data.kind === 'recipe') {
         const total = data.totalMin, prep = data.prepMin;
         const rp = {
@@ -1149,10 +1152,11 @@ async function applyParsed(btn) {
       return;
     }
     if (data && data.error) { fillDraft(p, D.paste); toast(data.error); return; }
+    if (data && data.missing) { fillDraft(p, D.paste); toast('Link saved, but this site has no link reader — the api folder isn’t deployed (see README). Paste the recipe text for now.'); return; }
   }
   fillDraft(p, D.paste);
   const nI = parseIngredientBlock(D.ingText).filter(i => !i.header).length;
-  if (p.urlOnly) toast(/tiktok|instagram/i.test(p.sourceUrl) ? 'Link saved! Paste the caption text too (links are read automatically when hosted on Vercel).' : 'Link saved! Paste the recipe text too (links are read automatically when hosted on Vercel).');
+  if (linkOnly) toast(/tiktok|instagram/i.test(p.sourceUrl) ? 'Link saved! Paste the caption text too (links are read automatically when hosted on Vercel).' : 'Link saved! Paste the recipe text too (links are read automatically when hosted on Vercel).');
   else toast(`Found ${countMsg(nI, p.steps.length)} — give it a quick look`);
 }
 async function saveForm() {

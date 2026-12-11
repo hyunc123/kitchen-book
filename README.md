@@ -32,6 +32,12 @@ You get a permanent `https://` link you can open on your phone and install like 
 4. After about a minute you'll get a link like `https://kitchen-book-yourname.vercel.app`. That's your app.
 5. To test the link reader, open the app, go to **Add Recipe**, paste a recipe blog link, and tap **Sort it into a recipe**.
 
+**Link reader not working?** Open `https://<your-app>.vercel.app/api/import?url=https://www.justonecookbook.com/oyakodon/`.
+- **404: NOT_FOUND** means `api/import.js` isn't in the deployment. In GitHub, check for an `api` folder right next to `index.html`. If it's missing, add it with **Add file → Create new file**: type `api/import.js` as the name (the slash makes the folder), paste in the contents of `import.js`, and commit. Also check Vercel → *Settings → Build and Deployment → Root Directory*. It should be empty (or point at the folder that holds both `index.html` and `api`).
+- **Text starting with `{"kind":`** means it works.
+
+**Use your main address.** Open the app from the short **production** address shown under *Domains* on your Vercel project page. Addresses with a random code (`kitchen-book-abc123xyz-you.vercel.app`) are frozen snapshots of one deployment: they never update and may ask you to sign in to Vercel.
+
 **Later updates:** upload changed files to the GitHub repo and Vercel redeploys automatically within a minute.
 
 > **Privacy:** the link reader only receives the link you paste. It fetches that public page, picks out the recipe and sends it back. It stores nothing and can't read your recipes, which stay on your phone. Like any public web address, someone who knew your app's URL could also use your link reader, but it can only read public pages.
