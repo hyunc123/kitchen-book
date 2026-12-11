@@ -97,6 +97,13 @@ input:focus,textarea:focus{outline:none;border-color:var(--leaf);box-shadow:0 0 
 .card:active{transform:scale(.97)}
 .ph{background-size:cover;background-position:center;position:relative}
 .card .ph{aspect-ratio:1/0.86}
+.card{position:relative}
+.fav{position:absolute;top:8px;right:8px;width:38px;height:38px;border-radius:50%;border:0;background:rgba(255,255,255,.92);display:grid;place-items:center;color:var(--ink3);box-shadow:0 2px 8px rgba(43,45,66,.12);z-index:1}
+.fav.on,.favbtn.on{color:#E5484D}
+.fav.on svg,.favbtn.on svg,.favchip.on svg{fill:currentColor}
+.fav:active,.favbtn:active{transform:scale(.88)}
+.favchip small{font-weight:800;opacity:.6}
+.favchip small:empty{display:none}
 .ph-empty{display:grid;place-items:center}
 .ph-empty span{font-family:"Fraunces",Georgia,serif;font-size:46px;font-weight:600;color:rgba(43,45,66,.55)}
 .card .b{padding:10px 12px 13px;display:flex;flex-direction:column;gap:6px;flex:1}
@@ -120,6 +127,7 @@ input:focus,textarea:focus{outline:none;border-color:var(--leaf);box-shadow:0 0 
 .hero .iconbtn{position:absolute;top:calc(var(--st) + 12px)}
 .hero .back{left:16px}
 .hero .edit{right:16px}
+.hero .favbtn{right:72px}
 .dbody{position:relative;margin-top:-30px;background:var(--cream);border-radius:30px 30px 0 0;padding-top:22px}
 .dbody h1{font-size:30px;line-height:1.12;margin:0 0 10px}
 .src{display:inline-flex;align-items:center;gap:6px;font-weight:700;font-size:14px;color:var(--leaf-d);text-decoration:none;background:#fff;padding:8px 13px;border-radius:12px;box-shadow:var(--shadow);margin-top:12px;max-width:100%}
@@ -288,6 +296,7 @@ const P = {
   camera:'<path d="M4 8h3l2-3h6l2 3h3v11H4z"/><circle cx="12" cy="13" r="3.5"/>',
   trash:'<path d="M4 7h16M9 7V4h6v3M6 7l1 13h10l1-13"/>',
   edit:'<path d="M4 20h4L19 9l-4-4L4 16z"/>',
+  heart:'<path d="M12 20.3s-7.5-4.6-7.5-10.4A4.2 4.2 0 0 1 12 7.4a4.2 4.2 0 0 1 7.5 2.5c0 5.8-7.5 10.4-7.5 10.4z"/>',
   star:'<path d="M12 3.5l2.6 5.4 5.9.8-4.3 4.1 1 5.9L12 16.9l-5.2 2.8 1-5.9-4.3-4.1 5.9-.8z" fill="currentColor"/>',
   check:'<path d="M5 12.5l4.5 4.5L19 7.5"/>',
   sparkle:'<path d="M12 3l1.9 5.1L19 10l-5.1 1.9L12 17l-1.9-5.1L5 10l5.1-1.9zM19 16l.8 2.2L22 19l-2.2.8L19 22l-.8-2.2L16 19l2.2-.8z"/>',
@@ -345,7 +354,7 @@ const PALETTE = ['#FFF3B0','#FFE5D9','#D8E2DC','#E6DDF5','#E2ECE9','#D6E6F5','#F
 const GDEF = () => ({ sel: {}, done: {}, opened: {}, extras: [], wf: true, tab: 'pick' });
 const S = {
   recipes: [], tags: [], pantry: [], grocery: GDEF(), lastBackup: null,
-  ui: { q: '', ftags: [], mode: 'all', gq: '', gtags: [], gmode: 'all' },
+  ui: { q: '', ftags: [], mode: 'all', fav: false, gq: '', gtags: [], gmode: 'all', gfav: false },
   detail: { id: null, mult: 1 }, recipesScroll: 0
 };
 const byId = id => S.recipes.find(r => r.id === id);
@@ -938,9 +947,10 @@ async function copyText(text) {
     ta.remove(); return ok;
   }
 }
-function matchRecipes(q, tagIds, mode) {
+function matchRecipes(q, tagIds, mode, fav) {
   const toks = (q || '').toLowerCase().split(/\s+/).filter(Boolean);
   return S.recipes.filter(r => {
+    if (fav && !r.fav) return false;
     if (tagIds.length) {
       const has = tagIds.map(t => (r.tags || []).includes(t));
       if (mode === 'any' ? !has.some(Boolean) : !has.every(Boolean)) return false;
@@ -954,20 +964,24 @@ function filterBar(scope) {
   const sel = scope === 'g' ? S.ui.gtags : S.ui.ftags;
   const mode = scope === 'g' ? S.ui.gmode : S.ui.mode;
   const q = scope === 'g' ? S.ui.gq : S.ui.q;
+  const fav = scope === 'g' ? S.ui.gfav : S.ui.fav, nFav = S.recipes.filter(r => r.fav).length;
   return `
   <div class="search">${ic(P.search, 20)}<input type="search" placeholder="Search recipes or ingredients…" value="${esc(q)}" data-in="search" data-scope="${scope}" aria-label="Search" enterkeyhint="search"></div>
   <div class="chips" role="group" aria-label="Filter by tag">
     ${sel.length >= 2 ? `<button class="chip mode" data-act="fmode" data-scope="${scope}">Match ${mode === 'any' ? 'any' : 'all'}</button>` : ''}
+    <button class="chip favchip ${fav ? 'on' : ''}" data-act="ffav" data-scope="${scope}" aria-pressed="${fav}">${ic(P.heart, 16)}Favorites<small>${nFav || ''}</small></button>
     ${sortedTags().map(t => `<button class="chip ${sel.includes(t.id) ? 'on' : ''}" data-act="ftag" data-scope="${scope}" data-id="${esc(t.id)}" aria-pressed="${sel.includes(t.id)}"><span class="sw" style="background:${esc(t.color)}"></span>${esc(t.name)}</button>`).join('')}
-    ${sel.length ? `<button class="chip dashed" data-act="fclear" data-scope="${scope}">Clear</button>` : ''}
+    ${sel.length || fav ? `<button class="chip dashed" data-act="fclear" data-scope="${scope}">Clear</button>` : ''}
   </div>`;
 }
 
 /* ============================== views: recipes ============================== */
+const favBtn = (r, cls) => `<button class="${cls} ${r.fav ? 'on' : ''}" data-act="fav" data-id="${esc(r.id)}" aria-pressed="${!!r.fav}" aria-label="${r.fav ? 'Remove from favorites' : 'Add to favorites'}">${ic(P.heart, 20)}</button>`;
 function recipeCard(r) {
   const tm = totalMin(r);
   return `<a class="card" href="#/recipe/${esc(r.id)}">
     ${photoBg(r)}
+    ${favBtn(r, 'fav')}
     <div class="b">
       <h3>${esc(r.title || 'Untitled recipe')}</h3>
       <div class="meta">${tm ? `<span>${ic(P.clock, 14)}${esc(fmtMin(tm))}</span>` : ''}${r.servings ? `<span>${ic(P.users, 14)}${esc(r.servings)}</span>` : ''}</div>
@@ -975,8 +989,9 @@ function recipeCard(r) {
     </div></a>`;
 }
 function recipeResults() {
-  const list = matchRecipes(S.ui.q, S.ui.ftags, S.ui.mode);
+  const list = matchRecipes(S.ui.q, S.ui.ftags, S.ui.mode, S.ui.fav);
   if (!S.recipes.length) return `<div class="empty"><div class="big">🥣</div><h3>Your recipe book is empty</h3><p>Paste a TikTok caption, a blog recipe, or type one in.</p><a class="btn" href="#/add">${ic(P.plus, 20)} Add your first recipe</a></div>`;
+  if (!list.length && S.ui.fav && !S.recipes.some(r => r.fav)) return `<div class="empty"><div class="big">♡</div><h3>No favorites yet</h3><p>Tap the heart on any recipe to save it here.</p></div>`;
   if (!list.length) return `<div class="empty"><div class="big">🔍</div><h3>No matches</h3><p>Try a different word or fewer tags.</p></div>`;
   return `<div class="grid">${list.map(recipeCard).join('')}</div>`;
 }
@@ -1020,6 +1035,7 @@ function viewRecipe(id) {
   return `
   <div class="hero">${photoBg(r, '', 'position:absolute;inset:0;')}
     <a class="iconbtn back" href="#/recipes" aria-label="Back">${ic(P.back)}</a>
+    ${favBtn(r, 'iconbtn favbtn')}
     <a class="iconbtn edit" href="#/edit/${esc(r.id)}" aria-label="Edit recipe">${ic(P.edit, 20)}</a>
   </div>
   <div class="dbody"><div class="wrap">
@@ -1294,7 +1310,7 @@ function pickRow(r) {
   </div>`;
 }
 function pickResults() {
-  const list = matchRecipes(S.ui.gq, S.ui.gtags, S.ui.gmode);
+  const list = matchRecipes(S.ui.gq, S.ui.gtags, S.ui.gmode, S.ui.gfav);
   if (!S.recipes.length) return `<div class="empty"><div class="big">🧺</div><h3>No recipes yet</h3><p>Add a recipe first, then build your list here.</p><a class="btn" href="#/add">Add a recipe</a></div>`;
   if (!list.length) return `<div class="empty"><div class="big">🔍</div><h3>No matches</h3></div>`;
   return list.map(pickRow).join('');
@@ -1704,7 +1720,18 @@ const ACT = {
     refresh();
   },
   fmode(el) { const k = el.dataset.scope === 'g' ? 'gmode' : 'mode'; S.ui[k] = S.ui[k] === 'any' ? 'all' : 'any'; refresh(); },
-  fclear(el) { S.ui[el.dataset.scope === 'g' ? 'gtags' : 'ftags'] = []; refresh(); },
+  fclear(el) { const g = el.dataset.scope === 'g'; S.ui[g ? 'gtags' : 'ftags'] = []; S.ui[g ? 'gfav' : 'fav'] = false; refresh(); },
+  ffav(el) { const k = el.dataset.scope === 'g' ? 'gfav' : 'fav'; S.ui[k] = !S.ui[k]; refresh(); },
+  async fav(el) {
+    const r = byId(el.dataset.id); if (!r) return;
+    r.fav = !r.fav;
+    await DB.put('recipes', r); Sync.mark('r:' + r.id);
+    if (S.ui.fav || S.ui.gfav) refresh();
+    else $$(`[data-act="fav"][data-id="${CSS.escape(r.id)}"]`).forEach(b => { b.classList.toggle('on', r.fav); b.setAttribute('aria-pressed', r.fav); b.setAttribute('aria-label', r.fav ? 'Remove from favorites' : 'Add to favorites'); });
+    const n = S.recipes.filter(x => x.fav).length;
+    $$('.favchip small').forEach(x => { x.textContent = n || ''; });
+    toast(r.fav ? 'Added to favorites ♥' : 'Removed from favorites');
+  },
   strike(el) { el.classList.toggle('struck'); },
   stepdone(el) { el.classList.toggle('done'); },
   dmult(el) {
