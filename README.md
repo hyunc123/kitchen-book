@@ -1,11 +1,12 @@
 # 🥣 Kitchen Book
 
-A cozy, phone-first recipe book and grocery list builder. It's one HTML file with no frameworks and no build step. Your recipes, photos, tags and notes are stored **only on your phone** (in IndexedDB), and the app works offline. A small optional **link reader** (`api/import.js`) fetches recipes from links you paste when the app is hosted on Vercel.
+A cozy, phone-first recipe book and grocery list builder. It's one HTML file with no frameworks and no build step. Your recipes, photos, tags and notes are stored on your device (in IndexedDB), and the app works offline. Optional encrypted **sync** (`api/sync.js`) keeps your phone and computer in step. A small optional **link reader** (`api/import.js`) fetches recipes from links you paste when the app is hosted on Vercel.
 
 ```
 kitchen-book/
 ├── index.html            ← the whole app
 ├── api/import.js         ← link reader (runs on Vercel; reads blog recipes + TikTok captions)
+├── api/sync.js           ← encrypted sync between devices (Vercel + free Upstash storage)
 ├── manifest.json         ← lets it install to your Home Screen
 ├── sw.js                 ← makes it open offline
 ├── dev-server.js         ← run everything on your own computer (optional)
@@ -107,6 +108,30 @@ Limits of this option: it only works while your computer is on and the server is
   4. **Whole Foods mode** puts a one-tap link next to each item still needed. It opens `amazon.com/s?k=<item>&i=wholefoods` in the Amazon app or browser. Add the item to your cart there, come back, and tick it off.
   5. **Copy clean list** copies the remaining items, grouped by aisle, ready to paste anywhere.
   - 🔒 The app never touches your Amazon cart, checkout or payment. You always review and check out yourself.
+
+## Sync your phone and computer (Vercel only)
+
+Sync keeps recipes, photos, tags, pantry staples and the grocery list the same on every device. It is **end-to-end encrypted**: your devices scramble everything with your private sync code before uploading, so the storage only ever holds unreadable data.
+
+**One-time setup on Vercel (about 2 minutes, free):**
+1. Open your project on vercel.com → **Storage** tab → **Create Database**.
+2. Pick **Upstash for Redis** (the free plan is plenty) → **Create** → **Connect** it to this project (keep all environments ticked).
+3. Go to **Deployments** → ⋯ on the newest one → **Redeploy**. (New storage only reaches the app after a redeploy.)
+
+**Turn it on:**
+1. On the device that has your recipes, open the app from your main Vercel address (`https://<project>.vercel.app`) → **Settings** → **Sync between devices** → **Start syncing from this device**.
+2. Tap **Copy** (or **Show**) to get your code, which looks like `ABCD-EFGH-JKMN-PQRS`.
+3. On your other device, open the same address → **Settings** → type the code → **Join**. Anything that was only on that device is merged in.
+
+After that, changes upload a couple of seconds after you make them. Other devices pick them up when you open the app or switch back to it, and every 45 seconds while it is open. If two devices edit the *same* recipe while offline, the most recent edit wins.
+
+Good to know:
+- **The code is like a password.** Anyone with it can see and change your recipes. If you lose it, open Settings on a device that is still syncing and tap **Show**. Nobody can recover it for you.
+- On iPhone, the Home Screen app and Safari keep separate storage. Join from the one you actually use.
+- **Stop syncing here** turns sync off on that device only. Your recipes stay on it, and your other devices keep syncing.
+- "Sync storage isn't connected yet" means step 3 of the setup (Redeploy) hasn't happened yet.
+- Sync doesn't work on GitHub Pages (Option B), which can't run server code.
+- Keep making occasional backups (below). Sync copies mistakes too, such as a deleted recipe.
 
 ## Backups (please do this!)
 

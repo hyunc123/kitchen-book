@@ -250,6 +250,10 @@ ol.howto{margin:6px 0 4px;padding-left:22px;font-size:14.5px;color:var(--ink2)}
 ol.howto li{margin:4px 0}
 .ok{display:inline-flex;align-items:center;gap:6px;background:var(--sage);border-radius:10px;padding:4px 10px;font-weight:700;font-size:13.5px}
 .muted{color:var(--ink3);font-size:13px}
+.codebox{display:flex;align-items:center;gap:8px;background:var(--lav);border-radius:15px;padding:8px 8px 8px 14px;margin:6px 0 10px}
+.codebox span{flex:1;min-width:0;white-space:nowrap;font:700 15px/1.2 ui-monospace,SFMono-Regular,Menlo,monospace;letter-spacing:0}
+.codebox button{border:0;background:#fff;border-radius:11px;min-height:40px;padding:0 12px;font-weight:800;font-size:13.5px}
+.syncline{display:flex;align-items:center;gap:8px;font-weight:650}
 </style>
 </head>
 <body>
@@ -292,7 +296,8 @@ const P = {
   sun:'<circle cx="12" cy="12" r="4"/><path d="M12 2v2M12 20v2M4.9 4.9l1.4 1.4M17.7 17.7l1.4 1.4M2 12h2M20 12h2M4.9 19.1l1.4-1.4M17.7 6.3l1.4-1.4"/>',
   link:'<path d="M10 14a4 4 0 0 0 5.7 0l3-3a4 4 0 0 0-5.7-5.7l-1 1M14 10a4 4 0 0 0-5.7 0l-3 3a4 4 0 0 0 5.7 5.7l1-1"/>',
   download:'<path d="M12 4v11M7 10l5 5 5-5M5 20h14"/>',
-  upload:'<path d="M12 20V9M7 14l5-5 5 5M5 4h14"/>'
+  upload:'<path d="M12 20V9M7 14l5-5 5 5M5 4h14"/>',
+  cloud:'<path d="M7 18.5a4.5 4.5 0 0 1-.6-8.96A6 6 0 0 1 17.9 9.6 4.5 4.5 0 0 1 17.5 18.5z"/>'
 };
 
 /* ============================== storage (IndexedDB) ============================== */
@@ -346,8 +351,9 @@ const S = {
 const byId = id => S.recipes.find(r => r.id === id);
 const tagById = id => S.tags.find(t => t.id === id);
 const sortedTags = () => [...S.tags].sort((a, b) => (a.order || 0) - (b.order || 0) || a.name.localeCompare(b.name));
-const saveGrocery = () => kvSet('grocery', S.grocery);
-const savePantry = () => kvSet('pantry', S.pantry);
+const saveGrocery = () => { Sync.mark('grocery'); return kvSet('grocery', S.grocery); };
+const savePantry = () => { Sync.mark('pantry'); return kvSet('pantry', S.pantry); };
+const PHOTO_RE = /^data:image\/(?:jpeg|png|webp|gif);base64,[A-Za-z0-9+/=]+$/;
 
 /* ============================== parsing ============================== */
 const FRAC_CH = {'¼':'1/4','½':'1/2','¾':'3/4','⅓':'1/3','⅔':'2/3','⅛':'1/8','⅜':'3/8','⅝':'5/8','⅞':'7/8','⅕':'1/5','⅙':'1/6'};
@@ -369,7 +375,7 @@ const UNITS = {
   pinch:['pinch','pinches'], dash:['dash','dashes'], sprig:['sprig','sprigs'],
   piece:['piece','pieces','pc','pcs'], head:['head','heads'], stick:['stick','sticks'],
   handful:['handful','handfuls'], inch:['inch','inches'], jar:['jar','jars'], bottle:['bottle','bottles'],
-  bag:['bag','bags'], block:['block','blocks'], sheet:['sheet','sheets'], fillet:['fillet','fillets'], quart:['quart','quarts','qt'], pint:['pint','pints','pt']
+  bag:['bag','bags'], block:['block','blocks'], sheet:['sheet','sheets'], fillet:['fillet','fillets'], quart:['quart','quarts','qt'], pint:['pint','pints','pt'], serving:['serving','servings','portion','portions']
 };
 const ALIAS = [];
 for (const [u, arr] of Object.entries(UNITS)) for (const a of arr) ALIAS.push([a, u]);
@@ -399,6 +405,18 @@ function cleanLine(l) {
     .replace(/^[\s•▢☐☑✓✔▪●◦‣⁃➢→*·\-–—>]+/u, '')
     .replace(/\s+/g, ' ').trim();
 }
+/** Take every top-level (…) group out of s. Handles nesting — "((4 oz) (peeled))" — and a missing ")". */
+function pullParens(s) {
+  const notes = []; let out = '', depth = 0, buf = '';
+  for (const ch of s) {
+    if (ch === '(' && depth++ === 0) { buf = ''; continue; }
+    if (ch === ')') { if (depth === 0) continue; if (--depth === 0) { notes.push(buf); out += ' '; continue; } }
+    if (depth > 0) buf += ch; else out += ch;
+  }
+  if (depth > 0) notes.push(buf);
+  const tidy = n => n.replace(/\)\s*\(/g, ', ').replace(/[()]/g, '').replace(/\s+/g, ' ').replace(/^[\s,;]+|[\s,;]+$/g, '');
+  return { text: out.replace(/\s{2,}/g, ' ').trim(), notes: notes.map(tidy).filter(Boolean) };
+}
 function parseIngredient(line) {
   const raw = cleanLine(line);
   let s = normFracs(raw);
@@ -417,14 +435,15 @@ function parseIngredient(line) {
       if (!['a', 'an'].includes(word) || matchUnit(rest)) { out.qty = WORDNUM[word]; s = rest; }
     }
   }
-  const notes = [];
-  const pm = s.match(/^\(([^)]*)\)\s*/);
-  if (pm) { notes.push(pm[1].trim()); s = s.slice(pm[0].length); }
+  const pp = pullParens(s);
+  const notes = pp.notes;
+  s = pp.text;
   if (out.qty != null) { const u = matchUnit(s); if (u) { out.unit = u.unit; s = u.rest.trim(); } }
   s = s.replace(/^of\s+/i, '');
-  s = s.replace(/\(([^)]*)\)/g, (m0, inner) => { notes.push(inner.trim()); return ' '; }).replace(/\s{2,}/g, ' ').trim();
-  const ci = s.indexOf(',');
-  if (ci > 0) { notes.push(s.slice(ci + 1).trim()); s = s.slice(0, ci).trim(); }
+  // "garlic, minced" → note; but keep "boneless, skinless chicken thighs" together
+  for (let ci = s.indexOf(','); ci > 0; ci = s.indexOf(',', ci + 1)) {
+    if (normKey(s.slice(0, ci))) { notes.push(s.slice(ci + 1).trim()); s = s.slice(0, ci).trim(); break; }
+  }
   const tm = s.match(/\s+(to taste|for garnish|for serving|optional|as needed|or more|or to taste)$/i);
   if (tm) { notes.push(tm[1]); s = s.slice(0, tm.index).trim(); }
   if (!out.unit && out.qty != null) {
@@ -603,7 +622,7 @@ function fmt(n) {
 const VOL = { tsp: 4.929, tbsp: 14.787, cup: 236.59, 'fl oz': 29.574, ml: 1, l: 1000, pint: 473.18, quart: 946.35 };
 const MASS = { g: 1, kg: 1000, oz: 28.35, lb: 453.59 };
 const METRIC = new Set(['ml', 'l', 'g', 'kg']);
-const PLURAL_UNITS = new Set(['cup','can','clove','package','bunch','stalk','slice','pinch','dash','sprig','piece','head','stick','handful','inch','jar','bottle','bag','block','sheet','fillet','quart','pint']);
+const PLURAL_UNITS = new Set(['serving','cup','can','clove','package','bunch','stalk','slice','pinch','dash','sprig','piece','head','stick','handful','inch','jar','bottle','bag','block','sheet','fillet','quart','pint']);
 function unitLabel(u, n) {
   if (!u || n <= 1 || !PLURAL_UNITS.has(u)) return u;
   return /(ch|sh)$/.test(u) ? u + 'es' : u + 's';
@@ -647,7 +666,8 @@ function plural(w, n = 2) {
 const SKIP_KEYS = new Set(['water','ice','ice water','tap water','ice cube']);
 function normKey(name) {
   let s = String(name || '').toLowerCase().replace(/&/g, ' and ').replace(/\([^)]*\)/g, ' ');
-  s = s.split(/,| or /)[0];
+  const clean = part => part.replace(DESC_RE, ' ').replace(/\bof\b/g, ' ').replace(/[^\p{L}\p{N}\s'-]/gu, ' ').replace(/\s+/g, ' ').trim();
+  s = s.split(/,| or /).find(part => clean(part)) || '';
   s = s.replace(DESC_RE, ' ').replace(/\bof\b/g, ' ').replace(/[^\p{L}\p{N}\s'-]/gu, ' ').replace(/\s+/g, ' ').trim();
   if (!s) return '';
   if (KEY_ALIAS[s]) return KEY_ALIAS[s];
@@ -913,7 +933,7 @@ function backupBanner() {
 }
 function viewRecipes() {
   return `
-  <header class="top"><h1><span class="sub">${S.recipes.length} recipe${S.recipes.length === 1 ? '' : 's'}</span>Our Kitchen</h1><a class="iconbtn" href="#/settings" aria-label="Settings">${ic(P.sliders)}</a></header>
+  <header class="top"><h1><span class="sub">${S.recipes.length} recipe${S.recipes.length === 1 ? '' : 's'}${Sync.on ? ` · <span id="sync-dot">${esc(Sync.shortStatus())}</span>` : ''}</span>Our Kitchen</h1><a class="iconbtn" href="#/settings" aria-label="Settings">${ic(P.sliders)}</a></header>
   <div class="wrap">
     ${backupBanner()}
     ${filterBar('r')}
@@ -1071,7 +1091,7 @@ function createTag(name) {
   const used = new Set(S.tags.map(t => t.color));
   const color = PALETTE.find(c => !used.has(c)) || PALETTE[S.tags.length % PALETTE.length];
   const tag = { id: 't-' + uid(), name: name.slice(0, 30), color, order: Date.now() };
-  S.tags.push(tag); DB.put('tags', tag);
+  S.tags.push(tag); DB.put('tags', tag); Sync.mark('t:' + tag.id);
   return tag;
 }
 function fillDraft(p, sourceText) {
@@ -1173,7 +1193,7 @@ async function saveForm() {
     ingredients, steps, tags: D.tags.filter(t => tagById(t)), notes: D.notes.trim(), photo: D.photo || '',
     createdAt: old?.createdAt || Date.now(), updatedAt: Date.now()
   };
-  try { await DB.put('recipes', r); }
+  try { await DB.put('recipes', r); Sync.mark('r:' + r.id); }
   catch (e) { toast('Couldn’t save — storage may be full'); return; }
   const i = S.recipes.findIndex(x => x.id === r.id);
   if (i >= 0) S.recipes[i] = r; else S.recipes.push(r);
@@ -1297,6 +1317,7 @@ function viewSettings() {
   return `
   <header class="top"><a class="iconbtn" href="#/recipes" aria-label="Back">${ic(P.back)}</a><h1><span class="sub">Settings</span>Kitchen Drawer</h1></header>
   <div class="wrap">
+    ${syncSection()}
     <section class="set"><h2>Backup</h2>
       <p>Everything is stored only on this device. Export a backup now and then — and before switching phones.<br><span class="muted">Last backup: ${S.lastBackup ? esc(new Date(S.lastBackup).toLocaleDateString(undefined, { month: 'short', day: 'numeric', year: 'numeric' })) : 'never'}</span></p>
       <div class="btns"><button class="btn" data-act="export">${ic(P.download, 18)} Export backup</button>
@@ -1341,21 +1362,256 @@ async function exportBackup() {
   setTimeout(() => URL.revokeObjectURL(a.href), 4000);
   await mark();
 }
+const cleanTag = t => ({ id: String(t.id), name: String(t.name).slice(0, 30), color: /^#[0-9a-f]{6}$/i.test(t.color) ? t.color : PALETTE[0], order: +t.order || Date.now() });
+const cleanRecipe = r => ({
+  ...r, id: String(r.id), title: String(r.title || 'Untitled recipe'), photo: typeof r.photo === 'string' && PHOTO_RE.test(r.photo) ? r.photo : '',
+  ingredients: Array.isArray(r.ingredients) ? r.ingredients.filter(i => i && typeof i === 'object') : [], steps: Array.isArray(r.steps) ? r.steps.map(String) : [],
+  tags: Array.isArray(r.tags) ? r.tags.map(String) : [], notes: String(r.notes || ''), sourceUrl: safeUrl(r.sourceUrl) ? r.sourceUrl : ''
+});
 async function importBackup(file) {
   let data;
   try { data = JSON.parse(await file.text()); } catch { toast('That file isn’t a valid backup'); return; }
   if (!data || !Array.isArray(data.recipes)) { toast('That file isn’t a Kitchen Book backup'); return; }
   let n = 0;
-  for (const t of data.tags || []) if (t && t.id && t.name) await DB.put('tags', { id: String(t.id), name: String(t.name), color: String(t.color || PALETTE[0]), order: t.order || Date.now() });
+  for (const t of data.tags || []) if (t && t.id && t.name) { await DB.put('tags', cleanTag(t)); Sync.mark('t:' + String(t.id)); }
   for (const r of data.recipes) {
     if (!r || !r.id) continue;
-    const photo = typeof r.photo === 'string' && /^data:image\//.test(r.photo) ? r.photo : '';
-    await DB.put('recipes', { ...r, id: String(r.id), photo, ingredients: Array.isArray(r.ingredients) ? r.ingredients : [], steps: Array.isArray(r.steps) ? r.steps.map(String) : [], tags: Array.isArray(r.tags) ? r.tags.map(String) : [] });
+    await DB.put('recipes', cleanRecipe(r)); Sync.mark('r:' + String(r.id));
     n++;
   }
   if (Array.isArray(data.pantry)) { S.pantry = [...new Set([...S.pantry, ...data.pantry.map(String)])]; await savePantry(); }
   S.recipes = await DB.all('recipes'); S.tags = await DB.all('tags');
   refresh(); toast(`Imported ${n} recipe${n === 1 ? '' : 's'}`);
+}
+
+/* ============================== sync ============================== */
+const CODE_ABC = 'ABCDEFGHJKMNPQRSTUVWXYZ23456789';
+const normCode = c => String(c || '').toUpperCase().replace(/[^A-Z0-9]/g, '');
+const fmtCode = c => normCode(c).replace(/(.{4})(?=.)/g, '$1-');
+const validCode = c => normCode(c).length === 16 && [...normCode(c)].every(ch => CODE_ABC.includes(ch));
+function newCode() { const b = crypto.getRandomValues(new Uint8Array(16)); return [...b].map(x => CODE_ABC[x % CODE_ABC.length]).join(''); }
+const toB64 = u8 => { let s = ''; for (let i = 0; i < u8.length; i += 0x8000) s += String.fromCharCode.apply(null, u8.subarray(i, i + 0x8000)); return btoa(s); };
+const fromB64 = b => Uint8Array.from(atob(b), c => c.charCodeAt(0));
+const hex = buf => [...new Uint8Array(buf)].map(b => b.toString(16).padStart(2, '0')).join('');
+const SYNC_KEY_RE = /^(?:[rt]:[\w.-]{1,80}|pantry|grocery)$/;
+function ago(ts) {
+  const s = (Date.now() - ts) / 1000;
+  if (s < 45) return 'just now';
+  if (s < 3600) return `${Math.round(s / 60)} min ago`;
+  return new Date(ts).toLocaleString(undefined, { month: 'short', day: 'numeric', hour: 'numeric', minute: '2-digit' });
+}
+function batches(items, sizeOf, maxBytes = 2500000, maxN = 100) {
+  const out = []; let cur = [], n = 0;
+  for (const it of items) { const sz = sizeOf(it); if (cur.length && (n + sz > maxBytes || cur.length >= maxN)) { out.push(cur); cur = []; n = 0; } cur.push(it); n += sz; }
+  if (cur.length) out.push(cur);
+  return out;
+}
+async function shrinkPhoto(dataUrl, max = 800, q = 0.7) {
+  const blob = await (await fetch(dataUrl)).blob();
+  return compressImage(blob, max, q);
+}
+function safeRefresh() {
+  const r = route();
+  if (r.name === 'add' || r.name === 'edit') return;
+  const a = document.activeElement;
+  if (a && /^(INPUT|TEXTAREA)$/.test(a.tagName)) { updateBadge(); return; }
+  refresh();
+}
+const Sync = {
+  on: false, code: '', id: '', key: null, local: {}, synced: {}, lastSync: null, busy: false, again: false, error: '', timer: null,
+  supported: () => !!(window.isSecureContext && window.crypto && crypto.subtle),
+  async init() {
+    if (!this.supported()) return;
+    const cfg = await kvGet('sync', null);
+    if (!cfg || !cfg.code) return;
+    this.local = await kvGet('sync-local', {}); this.synced = await kvGet('sync-synced', {}); this.lastSync = await kvGet('sync-last', null);
+    await this.useCode(cfg.code); this.on = true; this.startLoop(); this.run();
+  },
+  async useCode(code) {
+    const c = normCode(code), enc = new TextEncoder();
+    this.code = c;
+    this.id = hex(await crypto.subtle.digest('SHA-256', enc.encode('kitchen-book-id-v1:' + c)));
+    const base = await crypto.subtle.importKey('raw', enc.encode(c), 'PBKDF2', false, ['deriveKey']);
+    this.key = await crypto.subtle.deriveKey({ name: 'PBKDF2', salt: enc.encode('kitchen-book-sync-v1'), iterations: 150000, hash: 'SHA-256' }, base, { name: 'AES-GCM', length: 256 }, false, ['encrypt', 'decrypt']);
+  },
+  async encrypt(obj) {
+    const iv = crypto.getRandomValues(new Uint8Array(12));
+    const ct = new Uint8Array(await crypto.subtle.encrypt({ name: 'AES-GCM', iv }, this.key, new TextEncoder().encode(JSON.stringify(obj))));
+    const out = new Uint8Array(12 + ct.length); out.set(iv); out.set(ct, 12);
+    return toB64(out);
+  },
+  async decrypt(b64) {
+    const b = fromB64(b64);
+    const pt = await crypto.subtle.decrypt({ name: 'AES-GCM', iv: b.slice(0, 12) }, this.key, b.slice(12));
+    return JSON.parse(new TextDecoder().decode(pt));
+  },
+  async api(body) {
+    let r;
+    try { r = await fetch('api/sync', { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify(body) }); }
+    catch { throw new Error(navigator.onLine ? 'Couldn’t reach the sync server' : 'Offline — will sync when you’re back online'); }
+    if (!/json/.test(r.headers.get('content-type') || '')) throw Object.assign(new Error([404, 405, 501].includes(r.status) ? 'Sync needs the Vercel version of the app (api/sync.js isn’t on this site)' : `Sync server problem (error ${r.status})`), { setup: true });
+    const j = await r.json();
+    if (!r.ok) throw Object.assign(new Error(j.error || 'Sync failed'), { setup: !!j.setup });
+    return j;
+  },
+  /** Record a local change; it is uploaded a moment later. */
+  mark(key, deleted = false) {
+    if (!this.on) return;
+    this.local[key] = { u: Math.max(Date.now(), (this.local[key]?.u || 0) + 1), d: !!deleted };
+    this.saveMaps(); this.schedule(1500);
+  },
+  saveMaps() { return Promise.all([kvSet('sync-local', this.local), kvSet('sync-synced', this.synced)]); },
+  schedule(ms) { clearTimeout(this.timer); this.timer = setTimeout(() => this.run(), ms); },
+  startLoop() {
+    if (this.loop) return;
+    this.loop = setInterval(() => { if (!document.hidden) this.run(); }, 45000);
+    document.addEventListener('visibilitychange', () => { if (!document.hidden) this.run(); });
+    addEventListener('online', () => this.run());
+  },
+  localKeys() {
+    return [...S.recipes.map(r => 'r:' + r.id), ...S.tags.map(t => 't:' + t.id), 'pantry', 'grocery'];
+  },
+  localValue(key) {
+    if (key.startsWith('r:')) return byId(key.slice(2)) || null;
+    if (key.startsWith('t:')) return tagById(key.slice(2)) || null;
+    if (key === 'pantry') return S.pantry;
+    if (key === 'grocery') { const { tab, ...g } = S.grocery; return g; }
+    return null;
+  },
+  async applyRemote(key, val, deleted) {
+    if (key.startsWith('r:')) {
+      const id = key.slice(2);
+      if (deleted) { await DB.del('recipes', id); S.recipes = S.recipes.filter(r => r.id !== id); if (S.grocery.sel[id] != null) { delete S.grocery.sel[id]; await kvSet('grocery', S.grocery); } return true; }
+      if (!val || typeof val !== 'object' || String(val.id) !== id) return false;
+      const r = cleanRecipe(val); await DB.put('recipes', r);
+      const i = S.recipes.findIndex(x => x.id === id); if (i >= 0) S.recipes[i] = r; else S.recipes.push(r);
+      return true;
+    }
+    if (key.startsWith('t:')) {
+      const id = key.slice(2);
+      if (deleted) { await DB.del('tags', id); S.tags = S.tags.filter(t => t.id !== id); return true; }
+      if (!val || typeof val !== 'object' || String(val.id) !== id || !val.name) return false;
+      const t = cleanTag(val); await DB.put('tags', t);
+      const i = S.tags.findIndex(x => x.id === id); if (i >= 0) S.tags[i] = t; else S.tags.push(t);
+      return true;
+    }
+    if (key === 'pantry') { if (!Array.isArray(val)) return false; S.pantry = val.map(String); await kvSet('pantry', S.pantry); return true; }
+    if (key === 'grocery') { if (!val || typeof val !== 'object') return false; S.grocery = { ...GDEF(), ...val, tab: S.grocery.tab }; await kvSet('grocery', S.grocery); return true; }
+    return false;
+  },
+  async run() {
+    if (!this.on) return;
+    if (this.busy) { this.again = true; return; }
+    this.busy = true; this.paint();
+    let changed = false;
+    try {
+      const { idx } = await this.api({ op: 'index', id: this.id });
+      const remote = {};
+      for (const [k, v] of Object.entries(idx || {})) { if (!SYNC_KEY_RE.test(k)) continue; const [u, size, d] = String(v).split('|'); remote[k] = { u: +u, size: +size || 0, d: d === '1' }; }
+      // 1) download what changed elsewhere
+      const pull = [];
+      for (const [k, rv] of Object.entries(remote)) {
+        if (!(rv.u > (this.local[k]?.u || 0) && rv.u > (this.synced[k] || 0))) continue;
+        if (rv.d) { await this.applyRemote(k, null, true); this.local[k] = { u: rv.u, d: true }; this.synced[k] = rv.u; changed = true; }
+        else pull.push(k);
+      }
+      for (const group of batches(pull, k => remote[k].size)) {
+        const { records } = await this.api({ op: 'get', id: this.id, keys: group });
+        for (const k of group) {
+          if (!records || !records[k]) continue;
+          let val; try { val = await this.decrypt(records[k]); } catch { continue; }
+          if (!(await this.applyRemote(k, val, false))) continue;
+          this.local[k] = { u: remote[k].u }; this.synced[k] = remote[k].u; changed = true;
+        }
+      }
+      // 2) upload what changed here
+      const recs = [];
+      for (const [k, lv] of Object.entries(this.local)) {
+        if (!(lv.u > (this.synced[k] || 0) && lv.u > (remote[k]?.u || 0))) continue;
+        let val = lv.d ? null : this.localValue(k);
+        if (val == null) { recs.push({ key: k, u: lv.u, d: true, c: '' }); continue; }
+        let c = await this.encrypt(val);
+        if (c.length > 950000 && k.startsWith('r:') && val.photo) { // very large photo: shrink it everywhere
+          val.photo = await shrinkPhoto(val.photo).catch(() => ''); await DB.put('recipes', val); c = await this.encrypt(val);
+        }
+        if (c.length > 950000) { toast(`“${val.title || k}” is too large to sync`); continue; }
+        recs.push({ key: k, u: lv.u, d: false, c });
+      }
+      for (const group of batches(recs, r => r.c.length + 200)) {
+        const { applied } = await this.api({ op: 'put', id: this.id, records: group });
+        for (const k of applied || []) this.synced[k] = group.find(x => x.key === k).u;
+      }
+      this.lastSync = Date.now(); this.error = '';
+      kvSet('sync-last', this.lastSync);
+    } catch (e) {
+      this.error = e.message || 'Sync failed';
+    } finally {
+      await this.saveMaps();
+      this.busy = false; this.paint();
+      if (changed) safeRefresh();
+      if (this.again) { this.again = false; this.schedule(600); }
+    }
+  },
+  shortStatus() { return this.busy ? 'syncing…' : this.error ? 'sync paused' : this.lastSync ? 'synced' : 'syncing…'; },
+  statusText() {
+    if (this.busy) return 'Syncing…';
+    if (this.error) return '⚠️ ' + this.error;
+    return this.lastSync ? `Synced ${ago(this.lastSync)}` : 'Waiting for first sync…';
+  },
+  paint() {
+    const a = $('#sync-line'); if (a) a.textContent = this.statusText();
+    const b = $('#sync-dot'); if (b) b.textContent = this.shortStatus();
+  },
+  /** First device: create a new sync book from everything on this device. */
+  async start() {
+    await this.api({ op: 'ping' }).then(j => { if (!j.configured) throw new Error('Sync storage isn’t connected yet — see “Turn on sync” in the README'); });
+    const code = newCode();
+    await this.useCode(code);
+    this.local = {}; this.synced = {};
+    const now = Date.now();
+    for (const r of S.recipes) this.local['r:' + r.id] = { u: r.updatedAt || now };
+    for (const t of S.tags) this.local['t:' + t.id] = { u: now };
+    this.local.pantry = { u: now }; this.local.grocery = { u: now };
+    await this.enable(code);
+  },
+  /** Other devices: join with a code. The synced book wins; anything only on this device is added to it. */
+  async join(code) {
+    if (!validCode(code)) throw new Error('That code doesn’t look right — it’s 16 letters and numbers');
+    await this.useCode(code);
+    const { idx } = await this.api({ op: 'index', id: this.id });
+    if (!idx || !Object.keys(idx).length) throw new Error('No synced book found for that code — check it for typos');
+    this.local = {}; this.synced = {};
+    for (const k of this.localKeys()) this.local[k] = { u: 1 };
+    await this.enable(code);
+  },
+  async enable(code) {
+    await kvSet('sync', { code: normCode(code), since: Date.now() });
+    this.on = true; this.error = ''; this.lastSync = null;
+    await this.saveMaps(); this.startLoop();
+    await this.run();
+  },
+  async stop() {
+    this.on = false; clearTimeout(this.timer);
+    this.code = ''; this.id = ''; this.key = null; this.local = {}; this.synced = {}; this.lastSync = null; this.error = '';
+    await Promise.all([DB.del('kv', 'sync'), DB.del('kv', 'sync-local'), DB.del('kv', 'sync-synced'), DB.del('kv', 'sync-last')]);
+  }
+};
+function syncSection() {
+  const head = `<h2>Sync between devices</h2>`;
+  if (!Sync.supported()) return `<section class="set">${head}<p>Sync needs a secure (https) address. Open the app from your Vercel link to use it.</p></section>`;
+  if (!Sync.on) return `<section class="set" id="sync">${head}
+    <p>Keep your phone and computer in step: recipes, photos, tags, pantry staples and your grocery list. Everything is encrypted on your device with a private sync code before it's uploaded.</p>
+    <button class="btn block" data-act="syncstart">${ic(P.cloud, 20)} Start syncing from this device</button>
+    <p class="muted" style="margin:16px 4px 6px">Already syncing on another device? Enter its code:</p>
+    <div class="newtag"><input id="sync-code-in" placeholder="XXXX-XXXX-XXXX-XXXX" autocapitalize="characters" autocomplete="off" autocorrect="off" spellcheck="false" enterkeyhint="go" aria-label="Sync code"><button class="btn soft sm" data-act="syncjoin">Join</button></div>
+  </section>`;
+  return `<section class="set" id="sync">${head}
+    <p class="syncline">${ic(P.cloud, 18)}<span id="sync-line">${esc(Sync.statusText())}</span></p>
+    <span class="lbl" style="margin-top:12px">Your private sync code</span>
+    <div class="codebox"><span>${S.ui.showCode ? esc(fmtCode(Sync.code)) : '••••-••••-••••-••••'}</span><button data-act="synccode">${S.ui.showCode ? 'Hide' : 'Show'}</button><button data-act="synccopy">Copy</button></div>
+    <p class="muted" style="margin:0 4px 12px">On your other device, open Settings → Sync → enter this code → Join. Keep it private like a password: anyone with it can see and change your recipes.</p>
+    <div class="btns"><button class="btn soft sm" data-act="syncnow">Sync now</button><button class="btn ghost sm" data-act="syncoff">Stop syncing here</button></div>
+  </section>`;
 }
 
 /* ============================== router ============================== */
@@ -1407,7 +1663,7 @@ const ACT = {
   async delrecipe(el) {
     const r = byId(el.dataset.id); if (!r) return;
     if (!confirm(`Delete “${r.title}”? This can’t be undone.`)) return;
-    await DB.del('recipes', r.id);
+    await DB.del('recipes', r.id); Sync.mark('r:' + r.id, true);
     S.recipes = S.recipes.filter(x => x.id !== r.id);
     delete S.grocery.sel[r.id]; await saveGrocery();
     location.hash = '#/recipes'; toast('Recipe deleted');
@@ -1422,7 +1678,7 @@ const ACT = {
   rmphoto() { D.photo = ''; persistDraft(); $('#photo-area').innerHTML = photoArea(); },
   cleardraft() { if (!confirm('Clear this form?')) return; D = blankDraft(); localStorage.removeItem('kb-draft'); refresh(); },
   save() { saveForm(); },
-  gtab(el) { S.grocery.tab = el.dataset.tab; saveGrocery(); render(); scrollTo(0, 0); },
+  gtab(el) { S.grocery.tab = el.dataset.tab; kvSet('grocery', S.grocery); render(); scrollTo(0, 0); },
   pick(el) {
     const id = el.dataset.id;
     if (S.grocery.sel[id] != null) delete S.grocery.sel[id]; else S.grocery.sel[id] = 1;
@@ -1464,15 +1720,35 @@ const ACT = {
     S.grocery = { ...GDEF(), wf: S.grocery.wf }; saveGrocery(); render(); toast('Fresh list started');
   },
   export() { exportBackup(); },
+  async syncstart(el) {
+    el.disabled = true; el.textContent = 'Setting up…';
+    try { await Sync.start(); S.ui.showCode = true; refresh(); toast('Sync is on — now enter the code on your other device'); }
+    catch (e) { await Sync.stop(); refresh(); toast(e.message); }
+  },
+  async syncjoin(el) {
+    const v = $('#sync-code-in').value;
+    if (!validCode(v)) { toast('That code doesn’t look right — it’s 16 letters and numbers'); $('#sync-code-in').focus(); return; }
+    if (S.recipes.length && !confirm('Join this synced book? Recipes on this device will be merged into it.')) return;
+    el.disabled = true; el.textContent = 'Joining…';
+    try { await Sync.join(v); refresh(); toast(Sync.error ? Sync.error : `Synced! ${S.recipes.length} recipes on this device`); }
+    catch (e) { await Sync.stop(); refresh(); toast(e.message); }
+  },
+  synccode() { S.ui.showCode = !S.ui.showCode; refresh(); },
+  async synccopy() { toast((await copyText(fmtCode(Sync.code))) ? 'Sync code copied' : 'Couldn’t copy — tap Show and type it'); },
+  async syncnow() { await Sync.run(); toast(Sync.error ? Sync.error : 'All synced'); },
+  async syncoff() {
+    if (!confirm('Stop syncing on this device? Your recipes stay here, and the synced copy stays online for your other devices. You can rejoin with the code.')) return;
+    await Sync.stop(); S.ui.showCode = false; refresh(); toast('Sync stopped on this device');
+  },
   tagcolor(el) {
     const t = tagById(el.dataset.id); if (!t) return;
-    t.color = PALETTE[(PALETTE.indexOf(t.color) + 1) % PALETTE.length]; DB.put('tags', t); refresh();
+    t.color = PALETTE[(PALETTE.indexOf(t.color) + 1) % PALETTE.length]; DB.put('tags', t); Sync.mark('t:' + t.id); refresh();
   },
   async tagdel(el) {
     const t = tagById(el.dataset.id); if (!t) return;
     if (!confirm(`Delete the tag “${t.name}”? Recipes keep everything else.`)) return;
-    await DB.del('tags', t.id); S.tags = S.tags.filter(x => x.id !== t.id);
-    for (const r of S.recipes) if ((r.tags || []).includes(t.id)) { r.tags = r.tags.filter(x => x !== t.id); await DB.put('recipes', r); }
+    await DB.del('tags', t.id); Sync.mark('t:' + t.id, true); S.tags = S.tags.filter(x => x.id !== t.id);
+    for (const r of S.recipes) if ((r.tags || []).includes(t.id)) { r.tags = r.tags.filter(x => x !== t.id); r.updatedAt = Date.now(); await DB.put('recipes', r); Sync.mark('r:' + r.id); }
     S.ui.ftags = S.ui.ftags.filter(x => x !== t.id); S.ui.gtags = S.ui.gtags.filter(x => x !== t.id);
     refresh();
   },
@@ -1483,7 +1759,7 @@ const ACT = {
     if (!S.pantry.includes(k)) S.pantry.push(k); await savePantry(); refresh(); setTimeout(() => $('#pantry-in')?.focus(), 30);
   },
   async eraseall() {
-    if (!confirm('Erase ALL recipes, photos, tags and lists on this device?')) return;
+    if (!confirm(`Erase ALL recipes, photos, tags and lists on this device?${Sync.on ? ' Sync will be turned off on this device; your synced copy online is NOT deleted.' : ''}`)) return;
     if (!confirm('Really erase everything? Make sure you have a backup.')) return;
     await Promise.all(['recipes', 'tags', 'kv'].map(s => DB.clear(s)));
     await kvSet('seeded', true);
@@ -1511,7 +1787,7 @@ document.addEventListener('input', e => {
     else { S.ui.q = el.value; $('#results').innerHTML = recipeResults(); }
   } else if (el.dataset.in === 'rnotes') {
     clearTimeout(notesTimer);
-    notesTimer = setTimeout(async () => { const r = byId(el.dataset.id); if (!r) return; r.notes = el.value; r.updatedAt = Date.now(); await DB.put('recipes', r); }, 400);
+    notesTimer = setTimeout(async () => { const r = byId(el.dataset.id); if (!r) return; r.notes = el.value; r.updatedAt = Date.now(); await DB.put('recipes', r); Sync.mark('r:' + r.id); }, 400);
   }
 });
 document.addEventListener('change', async e => {
@@ -1525,19 +1801,19 @@ document.addEventListener('change', async e => {
     await importBackup(el.files[0]); el.value = '';
   } else if (el.dataset.ch === 'tagname') {
     const t = tagById(el.dataset.id); const v = el.value.trim();
-    if (t && v) { t.name = v.slice(0, 30); await DB.put('tags', t); toast('Tag renamed'); } else if (t) el.value = t.name;
+    if (t && v) { t.name = v.slice(0, 30); await DB.put('tags', t); Sync.mark('t:' + t.id); toast('Tag renamed'); } else if (t) el.value = t.name;
   }
 });
 document.addEventListener('keydown', e => {
   if (e.key !== 'Enter') return;
   const map = { newTag: 'newtag', extra: 'addextra' };
   const t = e.target;
-  const act = map[t.dataset.f] || { 'set-newtag': 'setnewtag', 'pantry-in': 'addpantry' }[t.id];
+  const act = map[t.dataset.f] || { 'set-newtag': 'setnewtag', 'pantry-in': 'addpantry', 'sync-code-in': 'syncjoin' }[t.id];
   if (act) { e.preventDefault(); ACT[act](t); }
   if (t.dataset.in === 'search') t.blur();
 });
 // flush pending note edits if the app is backgrounded
-document.addEventListener('visibilitychange', () => { if (document.hidden) { const n = $('[data-in="rnotes"]'); if (n) { const r = byId(n.dataset.id); if (r && r.notes !== n.value) { r.notes = n.value; DB.put('recipes', r); } } } });
+document.addEventListener('visibilitychange', () => { if (document.hidden) { const n = $('[data-in="rnotes"]'); if (n) { const r = byId(n.dataset.id); if (r && r.notes !== n.value) { r.notes = n.value; r.updatedAt = Date.now(); DB.put('recipes', r); Sync.mark('r:' + r.id); } } } });
 
 /* ============================== starter content ============================== */
 function samples() {
@@ -1571,12 +1847,13 @@ async function init() {
   S.pantry = await kvGet('pantry', ['salt', 'black pepper', 'olive oil', 'sugar']);
   S.grocery = Object.assign(GDEF(), await kvGet('grocery', {}));
   S.lastBackup = await kvGet('lastBackup', null);
+  await Sync.init();
   navigator.storage?.persist?.().catch(() => {});
   addEventListener('hashchange', render);
   render();
   if ('serviceWorker' in navigator && /^https?:$/.test(location.protocol)) navigator.serviceWorker.register('sw.js').catch(() => {});
 }
-window.KB = { scaleStep, niceQty, stepServings, parseRecipeText, parseIngredient, parseIngredientBlock, normKey, summarize, combine, fmt, parseDuration, S };
+window.KB = { Sync, scaleStep, niceQty, stepServings, parseRecipeText, parseIngredient, parseIngredientBlock, normKey, summarize, combine, fmt, parseDuration, S };
 init();
 </script>
 </body>

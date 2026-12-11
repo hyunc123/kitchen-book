@@ -5,6 +5,7 @@ const http = require('http');
 const fs = require('fs');
 const path = require('path');
 const importer = require('./api/import.js');
+const syncer = require('./api/sync.js');
 
 const PORT = +process.env.PORT || 8000;
 const ROOT = __dirname;
@@ -13,6 +14,7 @@ const TYPES = { '.html': 'text/html; charset=utf-8', '.js': 'text/javascript', '
 http.createServer((req, res) => {
   const u = new URL(req.url, 'http://localhost');
   if (u.pathname === '/api/import') return importer(req, res);
+  if (u.pathname === '/api/sync') return syncer(req, res);
   const file = path.normalize(path.join(ROOT, u.pathname === '/' ? 'index.html' : decodeURIComponent(u.pathname)));
   if (!file.startsWith(ROOT + path.sep) || file.includes(`${path.sep}api${path.sep}`)) { res.statusCode = 404; return res.end('Not found'); }
   fs.readFile(file, (err, data) => {
