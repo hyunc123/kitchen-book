@@ -146,6 +146,11 @@ input:focus,textarea:focus{outline:none;border-color:var(--leaf);box-shadow:0 0 
 .step.done{opacity:.4}
 .step.done .n{background:var(--sage)}
 .notes-card{background:var(--butter)}
+b.sc{background:var(--butter);border-radius:6px;padding:0 4px;font-weight:800}
+.scaled{display:flex;align-items:center;gap:10px;background:var(--sage);border-radius:16px;padding:10px 12px;margin-top:16px;font-size:14px;line-height:1.4}
+.scaled svg{flex:none}
+.scaled span{flex:1}
+.scaled button{border:0;background:#fff;border-radius:11px;min-height:38px;padding:0 12px;font-weight:800;font-size:13.5px;flex:none}
 .notes-card textarea{background:rgba(255,255,255,.65);border-color:transparent;min-height:110px}
 .notes-card .hint{margin-bottom:6px}
 .dactions{display:grid;grid-template-columns:1fr 1fr;gap:10px;margin-top:16px}
@@ -346,7 +351,7 @@ const savePantry = () => kvSet('pantry', S.pantry);
 
 /* ============================== parsing ============================== */
 const FRAC_CH = {'¼':'1/4','½':'1/2','¾':'3/4','⅓':'1/3','⅔':'2/3','⅛':'1/8','⅜':'3/8','⅝':'5/8','⅞':'7/8','⅕':'1/5','⅙':'1/6'};
-const normFracs = s => s.replace(/⁄/g, '/').replace(/(\d)?\s*([¼½¾⅓⅔⅛⅜⅝⅞⅕⅙])/g, (m, d, f) => (d ? d + ' ' : '') + FRAC_CH[f]);
+const normFracs = s => s.replace(/⁄/g, '/').replace(/(\d)?(\s*)([¼½¾⅓⅔⅛⅜⅝⅞⅕⅙])/g, (m, d, sp, f) => (d ? d + ' ' : sp) + FRAC_CH[f]);
 const UNITS = {
   tsp:['tsp','tsps','teaspoon','teaspoons','t'],
   tbsp:['tbsp','tbsps','tablespoon','tablespoons','tbs','tbl','tbls','tblsp','T'],
@@ -557,12 +562,12 @@ function parseRecipeText(text) {
   }
   // Split one giant step paragraph into sentences.
   let st = steps.map(stripStepNum).filter(Boolean);
-  if (st.length === 1 && st[0].length > 220) st = st[0].split(/(?<=[.!?])\s+(?=[A-Z])/).map(s => s.trim()).filter(Boolean);
+  if (st.length === 1 && st[0].length > 220) st = (st[0].match(/[^.!?]+(?:[.!?]+|$)/g) || [st[0]]).map(s => s.trim()).filter(Boolean);
   res.steps = st;
   res.ingText = ing.map(x => x.trim()).filter(Boolean).join('\n');
   res.notes = notes.join('\n');
   let title = titleLine.replace(/^(recipe|title)\s*:\s*/i, '').replace(/[\s,(-]*(?:ready |done )?(?:in|under) (?:just |only )?\d+\s*(?:min|mins|minutes)\b\)?.*$/i, '').replace(/[\s:–—\-|]+$/, '').trim();
-  if (title.length > 80) title = (title.split(/(?<=[.!?])\s|\s[|–—]\s/)[0] || title).slice(0, 80).trim();
+  if (title.length > 80) title = (title.split(/[.!?]\s|\s[|–—]\s/)[0] || title).slice(0, 80).trim();
   res.title = cap(title.replace(/[.!]+$/, ''));
   return res;
 }
@@ -664,7 +669,8 @@ function fmtVol(ml, metric) {
   if (metric) return ml >= 1000 ? `${Math.round(ml / 100) / 10} L` : `${Math.round(ml)} ml`;
   const cups = ml / 236.59;
   if (cups >= 0.25) {
-    const nice = niceFmt(cups); if (nice) return `${nice} ${unitLabel('cup', cups)}`;
+    const fr = cups - Math.floor(cups);
+    if ([0, 1/4, 1/3, 1/2, 2/3, 3/4, 1].some(v => Math.abs(fr - v) < 0.03)) return `${fmt(cups)} ${unitLabel('cup', cups)}`;
     const base = Math.floor(cups * 4) / 4, tb = Math.round((cups - base) * 16 * 2) / 2;
     return tb ? `${fmt(base)} ${unitLabel('cup', base)} + ${fmt(tb)} tbsp` : `${fmt(base)} ${unitLabel('cup', base)}`;
   }
@@ -681,6 +687,44 @@ function fmtMass(g, metric) {
   const oz = g / 28.35;
   if (oz >= 16) return `${fmt(Math.round(oz / 16 * 4) / 4)} lb`;
   return `${fmt(Math.round(oz * 4) / 4)} oz`;
+}
+/** A scaled amount in the friendliest unit: 8 tbsp → ½ cup, 1200 g → 1.2 kg, 24 oz → 1½ lb. */
+function niceQty(q, u) {
+  if (u === 'tsp' || u === 'tbsp' || u === 'cup') return fmtVol(q * VOL[u], false);
+  if (u === 'ml' || u === 'l') return fmtVol(q * VOL[u], true);
+  if (u === 'g' || u === 'kg') return fmtMass(q * MASS[u], true);
+  if (u === 'oz' || u === 'lb') return fmtMass(q * MASS[u], false);
+  return fmt(q) + (u ? ' ' + unitLabel(u, q) : '');
+}
+const STEP_SKIP_UNITS = new Set(['inch', 'piece', 'sheet']);
+/** Scale the amounts written inside a step ("add 2 cups rice", "crack 2 eggs"); leaves times, temps and sizes alone. */
+function scaleStep(text, mult, keys) {
+  if (mult === 1) return esc(text);
+  const src = String(text).replace(/⁄/g, '/');
+  const G = '[¼½¾⅓⅔⅛⅜⅝⅞⅕⅙]', N = String.raw`\d+ ?${G}|${G}|${NUM}`;
+  const re = new RegExp(String.raw`(${N})(?:\s*(?:-|–|to)\s*(${N}))?`, 'g');
+  let out = '', last = 0, m;
+  while ((m = re.exec(src))) {
+    const start = m.index, end = start + m[0].length;
+    if (/[\w.\/°×-]/.test(src[start - 1] || '')) continue;
+    const rest = src.slice(end), sp = rest.match(/^\s*/)[0], r2 = rest.slice(sp.length);
+    if (sp.length > 1 || /^[°%x×:\/-]/i.test(r2) || /^\d/.test(r2)) continue;
+    const a = toNum(normFracs(m[1])), b = m[2] ? toNum(normFracs(m[2])) : null;
+    let repl = null, consumed = 0;
+    const u = matchUnit(r2);
+    if (u && !STEP_SKIP_UNITS.has(u.unit)) {
+      consumed = sp.length + (r2.length - u.rest.length);
+      repl = b != null ? `${fmt(a * mult)}–${fmt(b * mult)} ${unitLabel(u.unit, b * mult)}` : niceQty(a * mult, u.unit);
+    } else {
+      const words = (r2.match(/^[a-z][\w'’-]*(?:\s+[a-z][\w'’-]*){0,2}/i) || [''])[0].split(/\s+/);
+      for (let k = words.length; k >= 1 && !repl; k--) if (words[0] && keys.has(normKey(words.slice(0, k).join(' ')))) repl = b != null ? `${fmt(a * mult)}–${fmt(b * mult)}` : fmt(a * mult);
+    }
+    if (!repl) continue;
+    out += esc(src.slice(last, start)) + `<b class="sc">${esc(repl)}</b>`;
+    last = end + consumed;
+    re.lastIndex = last;
+  }
+  return out + esc(src.slice(last));
 }
 const partText = (e, key) => e.qty != null && e.qty > 0 ? fmt(e.qty) + ' ' + (e.unit ? unitLabel(e.unit, e.qty) : plural(key, e.qty)) : (e.note || 'some');
 /** Combine every entry for one ingredient into a shopping quantity. */
@@ -711,7 +755,7 @@ function summarize(key, entries) {
   const units = new Set(q.map(e => e.unit || ''));
   if (units.size === 1) {
     const u = [...units][0]; const tot = q.reduce((a, e) => a + e.qty, 0);
-    return { qty: `${fmt(tot)}${u ? ' ' + unitLabel(u, tot) : ''}${extra}`, detail, count: u ? 0 : tot };
+    return { qty: `${u ? niceQty(tot, u) : fmt(tot)}${extra}`, detail, count: u ? 0 : tot };
   }
   let ml = 0, g = 0, metV = true, metM = true, hasV = false, hasM = false; const other = new Map();
   for (const e of q) {
@@ -884,7 +928,8 @@ function ingHtml(i, mult) {
   if (i.qty == null) body = esc(i.raw || i.name);
   else {
     const q = i.qty * mult;
-    body = `<b>${esc(fmt(q))}${i.unit ? ' ' + esc(unitLabel(i.unit, q)) : ''}</b> ${esc(i.name)}${i.note ? `<span class="note">, ${esc(i.note)}</span>` : ''}`;
+    const amt = mult !== 1 && i.unit ? niceQty(q, i.unit) : fmt(q) + (i.unit ? ' ' + unitLabel(i.unit, q) : '');
+    body = `<b${mult !== 1 ? ' class="sc"' : ''}>${esc(amt)}</b> ${esc(i.name)}${i.note ? `<span class="note">, ${esc(i.note)}</span>` : ''}`;
   }
   return `<div class="ing" data-act="strike"><span class="dot">${ic(P.check, 14)}</span><span>${body}</span></div>`;
 }
@@ -893,6 +938,7 @@ function viewRecipe(id) {
   if (!r) return `<div class="wrap"><div class="empty"><div class="big">🍽️</div><h3>Recipe not found</h3><a class="btn" href="#/recipes">Back to recipes</a></div></div>`;
   if (S.detail.id !== id) S.detail = { id, mult: 1 };
   const mult = S.detail.mult;
+  const keys = new Set((r.ingredients || []).filter(i => i.name).map(i => normKey(i.name)));
   const servings = r.servings ? Math.round(r.servings * mult * 10) / 10 : null;
   const inList = !!S.grocery.sel[id];
   const src = safeUrl(r.sourceUrl);
@@ -915,11 +961,12 @@ function viewRecipe(id) {
       ${'wakeLock' in navigator ? `<button class="btn ghost" data-act="wake">${ic(P.sun, 20)} Keep awake</button>` : ''}
       <a class="btn ghost" href="#/edit/${esc(r.id)}" ${'wakeLock' in navigator ? '' : 'style="grid-column:1/-1"'}>${ic(P.edit, 18)} Edit</a>
     </div>
-    <section class="sect"><h2>Ingredients ${mult !== 1 ? `<small>scaled ×${esc(fmt(mult))}</small>` : ''}</h2>
+    ${mult !== 1 ? `<div class="scaled">${ic(P.users, 18)}<span>${r.servings ? `Scaled for <b>${esc(fmt(servings))} servings</b> (recipe makes ${esc(fmt(r.servings))})` : `Scaled <b>×${esc(fmt(mult))}</b>`}. Changed amounts are <b class="sc">highlighted</b>.</span><button data-act="dreset">Reset</button></div>` : ''}
+    <section class="sect"><h2>Ingredients</h2>
       ${(r.ingredients || []).length ? r.ingredients.map(i => ingHtml(i, mult)).join('') : '<p class="muted">No ingredients yet.</p>'}
     </section>
     <section class="sect"><h2>Steps</h2>
-      ${(r.steps || []).length ? r.steps.map((s, i) => `<div class="step" data-act="stepdone"><span class="n">${i + 1}</span><div>${esc(s)}</div></div>`).join('') : '<p class="muted">No steps yet.</p>'}
+      ${(r.steps || []).length ? r.steps.map((s, i) => `<div class="step" data-act="stepdone"><span class="n">${i + 1}</span><div>${scaleStep(s, mult, keys)}</div></div>`).join('') : '<p class="muted">No steps yet.</p>'}
     </section>
     <section class="sect notes-card"><h2>Kitchen Notes</h2>
       <p class="hint">Saves automatically.</p>
@@ -988,7 +1035,7 @@ function viewEdit(id, same) {
   <div class="wrap">
     ${editing ? '' : `<section class="paste">
       <h2>Paste anything</h2>
-      <p class="hint" style="margin:0 0 10px">A TikTok caption or transcript, a blog recipe, your own notes, or a link — I'll sort it into the fields below.</p>
+      <p class="hint" style="margin:0 0 10px">Paste a recipe link (blogs and TikTok are read for you), a caption or transcript, or your own notes — I'll sort it into the fields below.</p>
       <textarea data-f="paste" placeholder="e.g. Kimchi fried rice 🔥 Ingredients: 2 cups day-old rice, 1 cup kimchi, 2 cloves garlic… https://www.tiktok.com/@…">${esc(D.paste)}</textarea>
       <button class="btn block" data-act="parse">${ic(P.sparkle, 20)} Sort it into a recipe</button>
     </section>`}
@@ -1027,9 +1074,7 @@ function createTag(name) {
   S.tags.push(tag); DB.put('tags', tag);
   return tag;
 }
-function applyParsed() {
-  const p = parseRecipeText(D.paste);
-  if (!D.paste.trim()) { toast('Paste some recipe text or a link first'); return; }
+function fillDraft(p, sourceText) {
   if (p.title) D.title = p.title;
   if (p.sourceUrl) D.sourceUrl = p.sourceUrl;
   if (p.prepMin != null) D.prep = fmtMin(p.prepMin);
@@ -1038,14 +1083,77 @@ function applyParsed() {
   if (p.ingText) D.ingText = p.ingText;
   if (p.steps.length) D.stepsText = p.steps.join('\n');
   if (p.notes) D.notes = D.notes ? D.notes + '\n' + p.notes : p.notes;
-  for (const t of suggestTags(D.paste, p.hashtags)) if (!D.tags.includes(t)) D.tags.push(t);
+  for (const t of suggestTags(sourceText, p.hashtags || [])) if (!D.tags.includes(t)) D.tags.push(t);
   persistDraft();
   refresh();
-  const nI = parseIngredientBlock(D.ingText).filter(i => !i.header).length, nS = p.steps.length;
-  if (p.urlOnly) {
-    toast(/tiktok|instagram/i.test(p.sourceUrl) ? 'Link saved! Videos can’t be read automatically — paste the caption text too.' : 'Link saved! Websites can’t be read from here — paste the recipe text too.');
-  } else toast(`Found ${nI} ingredient${nI === 1 ? '' : 's'} and ${nS} step${nS === 1 ? '' : 's'} — give it a quick look`);
   setTimeout(() => $('#f-title')?.scrollIntoView({ behavior: 'smooth', block: 'center' }), 80);
+}
+const countMsg = (nI, nS) => `${nI} ingredient${nI === 1 ? '' : 's'} and ${nS} step${nS === 1 ? '' : 's'}`;
+const canReadLinks = () => /^https?:$/.test(location.protocol);
+/** Ask the link reader (api/import.js on Vercel) to fetch a link. Returns null when it isn't deployed. */
+async function fetchLink(url) {
+  let r;
+  try { r = await fetch('api/import?url=' + encodeURIComponent(url), { headers: { accept: 'application/json' } }); }
+  catch { return { error: navigator.onLine ? 'Couldn’t reach the link reader' : 'You’re offline — paste the recipe text instead' }; }
+  if (r.status === 404 || r.status === 405 || !/json/.test(r.headers.get('content-type') || '')) return null; // not hosted on Vercel
+  const data = await r.json().catch(() => null);
+  if (!r.ok || !data) return { error: (data && data.error) || 'Couldn’t read that link' };
+  return data;
+}
+async function importPhoto(url) {
+  if (!url || !D || D.photo) return;
+  const draft = D;
+  try {
+    const r = await fetch('api/import?image=' + encodeURIComponent(url));
+    if (!r.ok) return;
+    const blob = await r.blob();
+    if (!/^image\//.test(blob.type)) return;
+    const data = await compressImage(blob);
+    if (D !== draft || D.photo) return;
+    D.photo = data; persistDraft();
+    const a = $('#photo-area'); if (a) a.innerHTML = photoArea();
+  } catch { /* photo is optional */ }
+}
+async function applyParsed(btn) {
+  if (!D.paste.trim()) { toast('Paste some recipe text or a link first'); return; }
+  const p = parseRecipeText(D.paste);
+  if (p.urlOnly && canReadLinks()) {
+    const label = btn ? btn.innerHTML : '';
+    if (btn) { btn.disabled = true; btn.innerHTML = `${ic(P.sparkle, 20)} Reading the link…`; }
+    let data;
+    try { data = await fetchLink(p.sourceUrl); }
+    finally { if (btn && btn.isConnected) { btn.disabled = false; btn.innerHTML = label; } }
+    if (data && !data.error) {
+      if (data.kind === 'recipe') {
+        const total = data.totalMin, prep = data.prepMin;
+        const rp = {
+          title: data.title || p.title, sourceUrl: p.sourceUrl, prepMin: prep,
+          cookMin: data.cookMin ?? (total && prep != null ? (total > prep ? total - prep : null) : total ?? null),
+          servings: data.servings, ingText: (data.ingredients || []).join('\n'), steps: data.steps || [], notes: '',
+          hashtags: [...(data.keywords || []), ...(data.cuisine || []), ...(data.category || [])].map(k => k.toLowerCase().replace(/\s+/g, ''))
+        };
+        fillDraft(rp, [data.title, ...(data.ingredients || []), ...(data.cuisine || [])].join(' '));
+        toast(`Imported ${countMsg((data.ingredients || []).length, rp.steps.length)} — give it a quick look`);
+      } else {
+        // TikTok caption, or a page without recipe data: run the text through the normal parser.
+        D.paste = (data.text || '') + '\n\n' + (data.sourceUrl || p.sourceUrl);
+        const p2 = parseRecipeText(D.paste);
+        if (!p2.title && data.title) p2.title = data.title;
+        fillDraft(p2, D.paste);
+        const nI = parseIngredientBlock(p2.ingText).filter(i => !i.header).length;
+        toast(data.kind === 'caption'
+          ? (nI ? `Got the TikTok caption — ${countMsg(nI, p2.steps.length)}` : 'Got the caption, but the recipe seems to be in the video — add the rest by hand')
+          : (nI ? `Read the page — ${countMsg(nI, p2.steps.length)}. Please double-check.` : 'Couldn’t find a recipe on that page — paste the recipe text instead'));
+      }
+      importPhoto(data.image);
+      return;
+    }
+    if (data && data.error) { fillDraft(p, D.paste); toast(data.error); return; }
+  }
+  fillDraft(p, D.paste);
+  const nI = parseIngredientBlock(D.ingText).filter(i => !i.header).length;
+  if (p.urlOnly) toast(/tiktok|instagram/i.test(p.sourceUrl) ? 'Link saved! Paste the caption text too (links are read automatically when hosted on Vercel).' : 'Link saved! Paste the recipe text too (links are read automatically when hosted on Vercel).');
+  else toast(`Found ${countMsg(nI, p.steps.length)} — give it a quick look`);
 }
 async function saveForm() {
   const ingredients = parseIngredientBlock(D.ingText);
@@ -1073,6 +1181,16 @@ async function saveForm() {
 
 /* ============================== views: grocery ============================== */
 const MULTS = [0.25, 0.5, 1, 1.5, 2, 2.5, 3, 4, 5, 6];
+/** Move one whole serving up/down; returns the new multiplier. */
+function stepServings(base, mult, d) {
+  const cur = Math.round(base * mult * 100) / 100;
+  const next = Math.max(1, d > 0 ? Math.floor(cur) + 1 : Math.ceil(cur) - 1);
+  return next / base;
+}
+function stepMult(list, cur, d) {
+  let i = list.reduce((best, v, j) => Math.abs(v - cur) < Math.abs(list[best] - cur) ? j : best, 0);
+  return list[Math.min(list.length - 1, Math.max(0, i + d))];
+}
 const isDone = key => key in S.grocery.done ? S.grocery.done[key] : S.pantry.includes(key);
 const wfUrl = q => `https://www.amazon.com/s?k=${encodeURIComponent(q)}&i=wholefoods`;
 function groceryItems() {
@@ -1091,9 +1209,9 @@ function pickRow(r) {
     <button class="main" data-act="pick" data-id="${esc(r.id)}" aria-pressed="${on}">
       <span class="tick">${ic(P.check, 16)}</span>
       ${photoBg(r, 'thumb')}
-      <span class="tt"><b>${esc(r.title)}</b><span class="meta">${on && m !== 1 ? `<span>×${esc(fmt(m))}</span>` : ''}${srv ? `<span>${ic(P.users, 13)}${esc(srv)}</span>` : ''}</span></span>
+      <span class="tt"><b>${esc(r.title)}</b><span class="meta">${on && m !== 1 && !r.servings ? `<span>×${esc(fmt(m))}</span>` : ''}${srv ? `<span>${ic(P.users, 13)}${esc(srv)}${on && m !== 1 ? ` (recipe ${esc(fmt(r.servings))})` : ''}</span>` : ''}</span></span>
     </button>
-    ${on ? `<div class="stepper"><button data-act="mult" data-id="${esc(r.id)}" data-d="-1" aria-label="Less">−</button><span>×${esc(fmt(m))}</span><button data-act="mult" data-id="${esc(r.id)}" data-d="1" aria-label="More">+</button></div>` : ''}
+    ${on ? `<div class="stepper"><button data-act="mult" data-id="${esc(r.id)}" data-d="-1" aria-label="${r.servings ? 'One less serving' : 'Less'}">−</button><span>${r.servings ? esc(fmt(r.servings * m)) : '×' + esc(fmt(m))}</span><button data-act="mult" data-id="${esc(r.id)}" data-d="1" aria-label="${r.servings ? 'One more serving' : 'More'}">+</button></div>` : ''}
   </div>`;
 }
 function pickResults() {
@@ -1269,11 +1387,12 @@ const ACT = {
   strike(el) { el.classList.toggle('struck'); },
   stepdone(el) { el.classList.toggle('done'); },
   dmult(el) {
-    const steps = [0.5, 1, 1.5, 2, 3, 4];
-    const i = steps.indexOf(S.detail.mult);
-    S.detail.mult = steps[Math.min(steps.length - 1, Math.max(0, (i < 0 ? 1 : i) + +el.dataset.d))];
+    const r = byId(S.detail.id), d = +el.dataset.d;
+    if (r?.servings) S.detail.mult = stepServings(r.servings, S.detail.mult, d);
+    else S.detail.mult = stepMult([0.5, 1, 1.5, 2, 3, 4], S.detail.mult, d);
     refresh();
   },
+  dreset() { S.detail.mult = 1; refresh(); },
   async addlist(el) {
     const id = el.dataset.id;
     if (S.grocery.sel[id]) { delete S.grocery.sel[id]; await saveGrocery(); refresh(); toast('Removed from grocery list'); return; }
@@ -1289,7 +1408,7 @@ const ACT = {
     delete S.grocery.sel[r.id]; await saveGrocery();
     location.hash = '#/recipes'; toast('Recipe deleted');
   },
-  parse() { applyParsed(); },
+  parse(el) { applyParsed(el); },
   ftoggle(el) { const id = el.dataset.id; const i = D.tags.indexOf(id); i >= 0 ? D.tags.splice(i, 1) : D.tags.push(id); persistDraft(); $('#tag-area').innerHTML = formTags(); },
   newtag() {
     const t = createTag(D.newTag); if (!t) { $('[data-f="newTag"]')?.focus(); return; }
@@ -1306,9 +1425,8 @@ const ACT = {
     saveGrocery(); refresh();
   },
   mult(el) {
-    const id = el.dataset.id, cur = S.grocery.sel[id] ?? 1;
-    let i = MULTS.indexOf(cur); if (i < 0) i = 2;
-    S.grocery.sel[id] = MULTS[Math.min(MULTS.length - 1, Math.max(0, i + +el.dataset.d))];
+    const id = el.dataset.id, r = byId(id), cur = S.grocery.sel[id] ?? 1, d = +el.dataset.d;
+    S.grocery.sel[id] = r?.servings ? stepServings(r.servings, cur, d) : stepMult(MULTS, cur, d);
     saveGrocery(); refresh();
   },
   gdone(el) { const k = el.dataset.key; S.grocery.done[k] = !isDone(k); saveGrocery(); refresh(); },
@@ -1454,7 +1572,7 @@ async function init() {
   render();
   if ('serviceWorker' in navigator && /^https?:$/.test(location.protocol)) navigator.serviceWorker.register('sw.js').catch(() => {});
 }
-window.KB = { parseRecipeText, parseIngredient, parseIngredientBlock, normKey, summarize, combine, fmt, parseDuration, S };
+window.KB = { scaleStep, niceQty, stepServings, parseRecipeText, parseIngredient, parseIngredientBlock, normKey, summarize, combine, fmt, parseDuration, S };
 init();
 </script>
 </body>

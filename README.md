@@ -1,40 +1,45 @@
 # 🥣 Kitchen Book
 
-A cozy, phone-first recipe book and grocery list builder. It's one HTML file with no frameworks, no build step and no server. Your recipes, photos, tags and notes are stored **only on your phone** (in IndexedDB), and the app works offline.
+A cozy, phone-first recipe book and grocery list builder. It's one HTML file with no frameworks and no build step. Your recipes, photos, tags and notes are stored **only on your phone** (in IndexedDB), and the app works offline. A small optional **link reader** (`api/import.js`) fetches recipes from links you paste when the app is hosted on Vercel.
 
 ```
 kitchen-book/
 ├── index.html            ← the whole app
+├── api/import.js         ← link reader (runs on Vercel; reads blog recipes + TikTok captions)
 ├── manifest.json         ← lets it install to your Home Screen
 ├── sw.js                 ← makes it open offline
+├── dev-server.js         ← run everything on your own computer (optional)
 ├── icon.svg / icon-192.png / icon-512.png / apple-touch-icon.png
 └── README.md
 ```
 
 ---
 
-## Option A: Host it free on GitHub Pages (recommended)
+## Option A: Host it free on Vercel (recommended; links get read automatically)
 
-You get a permanent `https://` link you can open on your phone and install like an app.
+You get a permanent `https://` link you can open on your phone and install like an app, and pasted links (blogs, TikTok) are read for you.
 
+**Step 1: Put the files on GitHub**
 1. Create a free account at **github.com** (if you don't have one).
-2. Click **+ → New repository**. Name it `kitchen-book`, choose **Public**, and click **Create repository**.
-   *(Only the app's code is public. Your recipes are never uploaded, because they live on your phone.)*
-3. On the new repo page, click **"uploading an existing file"**. Drag in **all the files** from this folder (`index.html`, `manifest.json`, `sw.js`, and the four icon files). Click **Commit changes**.
-4. Go to **Settings → Pages**. Under *Build and deployment*, set **Source: Deploy from a branch**, **Branch: `main` / `(root)`**, and click **Save**.
-5. Wait about a minute and refresh. Your link appears at the top:
-   `https://<your-username>.github.io/kitchen-book/`
+2. Click **+ → New repository**. Name it `kitchen-book`. **Private** is fine. Click **Create repository**.
+3. On the new repo page, click **"uploading an existing file"**. Unzip `kitchen-book.zip` and drag **everything inside the `kitchen-book` folder** onto the page, **including the `api` folder**. Click **Commit changes**.
+   Check that the repo shows `index.html` and `api/import.js` at the top level, not inside another `kitchen-book` folder.
 
-> Want the repo **private**? GitHub Pages on private repos needs a paid plan. Use Option B (Vercel) instead, which is free for private repos.
+**Step 2: Deploy on Vercel**
+1. Go to **vercel.com** and sign up with **Continue with GitHub** (the free *Hobby* plan).
+2. Click **Add New… → Project**, then click **Import** next to `kitchen-book`. If it isn't listed, click *Adjust GitHub App Permissions* and give Vercel access to the repo.
+3. Leave every setting as it is (Framework Preset: **Other**, no build command) and click **Deploy**.
+4. After about a minute you'll get a link like `https://kitchen-book-yourname.vercel.app`. That's your app.
+5. To test the link reader, open the app, go to **Add Recipe**, paste a recipe blog link, and tap **Sort it into a recipe**.
 
-## Option B: Host it free on Vercel
+**Later updates:** upload changed files to the GitHub repo and Vercel redeploys automatically within a minute.
 
-1. Put the files in a GitHub repo (steps 1–3 above; private is fine).
-2. Sign in at **vercel.com** with GitHub, then **Add New… → Project**, and pick the `kitchen-book` repo.
-3. Leave every setting as it is (Framework: *Other*, no build command) and click **Deploy**.
-4. You'll get a link like `https://kitchen-book-yourname.vercel.app`.
+> **Privacy:** the link reader only receives the link you paste. It fetches that public page, picks out the recipe and sends it back. It stores nothing and can't read your recipes, which stay on your phone. Like any public web address, someone who knew your app's URL could also use your link reader, but it can only read public pages.
 
-*No GitHub at all?* Go to **app.netlify.com/drop** and drag the whole `kitchen-book` folder onto the page. You get an `https://` link instantly.
+## Option B: GitHub Pages (simpler, but no link reading)
+
+GitHub Pages can only host plain files, so `api/import.js` doesn't run there. Everything else works, and pasted links are just saved as the source (paste the recipe text too).
+Follow Step 1 above, but make the repo **Public**. Then go to **Settings → Pages** and set **Source: Deploy from a branch**, **Branch: `main` / `(root)`**, then **Save**. Your link appears after about a minute: `https://<your-username>.github.io/kitchen-book/`.
 
 ---
 
@@ -56,33 +61,41 @@ You get a permanent `https://` link you can open on your phone and install like 
 
 ## Option C: Run it on your computer and open it over Wi-Fi
 
-Good for trying it out. Your phone and computer must be on the **same Wi-Fi**.
+Good for trying it out. Your phone and computer must be on the **same Wi-Fi**. You need **Node.js** (free from nodejs.org, version 18 or newer).
 
 1. Open Terminal (Mac) or PowerShell (Windows) in the `kitchen-book` folder.
-2. Start a tiny web server (Python is built into macOS):
+2. Start the app (link reader included):
 
 ```bash
-python3 -m http.server 8000
+node dev-server.js
 ```
 
-3. Find your computer's local IP address:
+3. On your computer, open `http://localhost:8000`.
+4. To use it on your phone, find your computer's local IP address:
    - **Mac:** System Settings → Wi-Fi → Details → *IP address* (e.g. `192.168.1.23`)
    - **Windows:** run `ipconfig` and look for *IPv4 Address*
-4. On your phone, open `http://192.168.1.23:8000` (use your own IP).
 
-Limits of this option: it only works while your computer is on and the server is running. Plain `http://` addresses also can't fully install or work offline on iPhone, and the data saved on your phone is tied to that exact address. For everyday use, go with Option A or B.
+   Then open `http://192.168.1.23:8000` on your phone (use your own IP).
+
+Limits of this option: it only works while your computer is on and the server is running. Plain `http://` addresses also can't fully install or work offline on iPhone, and the data saved on your phone is tied to that exact address. For everyday use, go with Option A.
 
 ---
 
 ## Using it
 
 - **Add Recipe** → paste a TikTok caption or transcript, a blog recipe, or your own notes. Tap **Sort it into a recipe**, check the fields, add a photo, then **Save**.
-  - Pasting **only a link** saves it as the *Source Link* (and guesses the title from blog URLs). Apps can't read TikTok videos or most websites directly, so paste the caption or recipe text too.
+  - **Paste just a link** (when hosted on Vercel) and the link reader fills everything in:
+    - **Recipe blogs:** title, times, servings, ingredients, steps and the dish photo. Most recipe sites include hidden, machine-readable recipe data, which is what gets read.
+    - **TikTok:** the video's caption and cover photo. If the creator put the recipe only in the video or the comments, you'll need to add it by hand.
+    - **Won't work:** Instagram (it doesn't allow this), paywalled sites, and the few sites that block automatic reading. For those, paste the recipe text instead. The app tells you when this happens.
+    - Without the link reader (GitHub Pages, or offline), a pasted link is saved as the *Source Link* and the title is guessed from the address.
   - Ingredients go one per line. A line ending in `:` (like `For the sauce:`) becomes a section header. The preview under the box shows how each line was read (amount · unit · ingredient).
 - **Tags:** tap to toggle. Type a new name and tap **Add** to create a custom tag. Manage colors and names in **Settings** (the ⚙ slider icon).
-- **Recipe page:** ± changes the servings (ingredients scale), tap ingredients and steps to tick them off as you cook, **Keep awake** stops the screen from dimming (where supported), and **Kitchen Notes** save automatically.
+- **Recipe page:** − / + changes the servings one at a time (2 → 3 → 4…). Every amount scales, including numbers in the step text ("add 2 cups rice" → "add 4 cups rice"). Units switch to the friendliest size (8 tbsp → ½ cup, 3 tsp → 1 tbsp, 24 oz → 1½ lb), and changed amounts are highlighted. Times, temperatures and pan sizes never change. Tap **Reset** to go back to the original. If you tap **Add to grocery list** while scaled, the list uses the scaled amounts.
+- Also on the recipe page: tap ingredients and steps to tick them off as you cook, **Keep awake** stops the screen from dimming (where supported), and **Kitchen Notes** save automatically.
 - **Grocery List:**
   1. **Pick recipes.** Search or filter, tap to select, and use **− / +** for multipliers (×½, ×1½, ×2…).
+     For recipes with servings, − / + changes them one serving at a time.
   2. **Shopping list.** Duplicates are combined (2 + 3 cloves garlic → 5 cloves), and units are converted (1 tbsp + 1 tsp → 1⅓ tbsp). Produce in grams becomes a count you can buy (½ onion + 200 g → **~1¾ onions, buy 2**).
   3. ★ marks a **pantry staple**. Staples are checked off automatically on every new list. Edit them in Settings.
   4. **Whole Foods mode** puts a one-tap link next to each item still needed. It opens `amazon.com/s?k=<item>&i=wholefoods` in the Amazon app or browser. Add the item to your cart there, come back, and tick it off.
@@ -95,4 +108,4 @@ Limits of this option: it only works while your computer is on and the server is
 
 ## Updating the app later
 
-If you edit `index.html`, also change `VERSION` at the top of `sw.js` (e.g. `kitchen-book-v2`), then re-upload both files. Phones pick up the new version the next time the app is opened while online. Your recipes are not affected.
+If you edit `index.html`, also change `VERSION` at the top of `sw.js` (e.g. `kitchen-book-v4`), then re-upload both files. Phones pick up the new version the next time the app is opened while online. Your recipes are not affected.
