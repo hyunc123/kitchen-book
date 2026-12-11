@@ -544,6 +544,18 @@ function ingredientsFromSteps(steps) {
   }
   return out;
 }
+/* Story-style captions ("I added onion… I also cooked the noodles…") */
+const splitSentences = s => String(s).replace(/([.!?]+)[ \t]+(?=[A-Z“"])/g, '$1\n').split('\n').map(x => x.trim()).filter(Boolean);
+const STEP_VERB = /\b(soak|blanch|drain|rinse|add|simmer|boil|strain|season|cook|make|made|fry|fried|saut[eé]|stir|mix|bake|roast|grill|steam|toss|serve|finish|top|chop|slice|dice|mince|marinate|combine|whisk|heat|pour|place|put|transfer|garnish|bring|brought|reduce|cover|remove|let|blend|knead|fold|preheat|spread|sprinkle|drizzle|layer|wrap|roll|cut|peel|wash|squeeze|melt|sear|braise|bake|assemble|plate|refrigerate|chill|freeze|rest)(?:s|es|ed|d|ing)?\b/i;
+const PAST = { added: 'add', cooked: 'cook', made: 'make', used: 'use', mixed: 'mix', boiled: 'boil', simmered: 'simmer', fried: 'fry', topped: 'top', marinated: 'marinate', seasoned: 'season', stirred: 'stir', poured: 'pour', put: 'put', baked: 'bake', blanched: 'blanch', soaked: 'soak', served: 'serve', sliced: 'slice', chopped: 'chop', garnished: 'garnish', finished: 'finish', combined: 'combine', tossed: 'toss', heated: 'heat', placed: 'place', sauteed: 'sauté', 'sautéed': 'sauté', roasted: 'roast', grilled: 'grill', steamed: 'steam', whisked: 'whisk', drained: 'drain', rinsed: 'rinse', strained: 'strain', let: 'let', brought: 'bring', cut: 'cut', minced: 'mince', diced: 'dice', transferred: 'transfer', sprinkled: 'sprinkle', drizzled: 'drizzle', removed: 'remove', covered: 'cover', reduced: 'reduce', blended: 'blend', melted: 'melt', seared: 'sear', braised: 'braise', layered: 'layer', wrapped: 'wrap', rolled: 'roll', peeled: 'peel', washed: 'wash', squeezed: 'squeeze', threw: 'add' };
+function toImperative(s) {
+  let firstPerson = false;
+  s = s.replace(/\b(?:I|we)\s+(?:then\s+|also\s+|just\s+|first\s+)?(\w+)\b/gi, (m, v) => PAST[v.toLowerCase()] ? (firstPerson = true, PAST[v.toLowerCase()]) : m);
+  if (firstPerson) s = s.replace(/\b(and|then)\s+(\w+)\b/gi, (m, a, v) => PAST[v.toLowerCase()] ? `${a} ${PAST[v.toLowerCase()]}` : m);
+  s = s.replace(/,?\s+and\s+(?:you(?:'ve|’ve| have|'re|’re| are| got)|that'?s|that’s|enjoy|voila|voilà|boom)\b[\s\S]*$/i, '.')
+       .replace(/\s*<3+/g, '').replace(/!+$/, '.').replace(/\s+([.,])/g, '$1').trim();
+  return s.charAt(0).toUpperCase() + s.slice(1);
+}
 function parseRecipeText(text) {
   const res = { title: '', sourceUrl: '', prepMin: null, cookMin: null, servings: null, ingText: '', steps: [], notes: '', hashtags: [], urlOnly: false };
   if (!text || !text.trim()) return res;
@@ -579,6 +591,8 @@ function parseRecipeText(text) {
   if (t.split('\n').filter(l => l.trim()).length < 4) {
     t = t.replace(/(\S)[ \t]+(?=(?:step\s*)?\d{1,2}[.)]\s+[A-Za-z])/gi, '$1\n')
          .replace(/[ \t]*(\p{Extended_Pictographic})/gu, '\n$1');
+    if (t.split('\n').filter(l => l.trim()).length < 4 && t.length > 200 && !/\b(ingredients?|instructions|directions|method|steps)\s*:/i.test(t) && !/(^|\n)\s*\d{1,2}[.)]\s/.test(t))
+      t = t.split('\n').map(l => splitSentences(l).join('\n')).join('\n');
   }
   const lines = t.split('\n');
   let mode = null, titleLine = '';
@@ -606,6 +620,12 @@ function parseRecipeText(text) {
   if (titleLine && !ing.length && isIngLike(titleLine, titleLine) && QTY_RE.test(normFracs(titleLine))) { loose.unshift({ line: titleLine, c: titleLine }); titleLine = ''; }
   // No explicit headings → classify loose lines.
   const headed = ing.length > 0;
+  const prose = !headed && !steps.length && loose.length >= 2 && !loose.some(({ line, c }) => STEP_NUM.test(c) || isIngLike(line, c)) &&
+    loose.filter(({ c }) => STEP_VERB.test(c) && c.split(' ').length >= 4).length >= 2;
+  if (prose) {
+    for (const { c } of loose) (STEP_VERB.test(c) && c.split(' ').length >= 4 ? steps : notes).push(STEP_VERB.test(c) && c.split(' ').length >= 4 ? toImperative(c) : c);
+    loose.length = 0;
+  }
   for (const { line, c } of loose) {
     if (STEP_NUM.test(c)) steps.push(c);
     else if (!headed && hadBullet(line) && !QTY_RE.test(normFracs(c)) && c.split(' ').length >= 6 && /^[A-Z]/.test(c)) steps.push(c); // "- Simmer the broth for 2 hours"
@@ -615,12 +635,12 @@ function parseRecipeText(text) {
   }
   // Split one giant step paragraph into sentences.
   let st = steps.map(stripStepNum).filter(Boolean);
-  if (st.length === 1 && st[0].length > 220) st = (st[0].match(/[^.!?]+(?:[.!?]+|$)/g) || [st[0]]).map(s => s.trim()).filter(Boolean);
+  if (st.length === 1 && st[0].length > 220) st = splitSentences(st[0]);
   res.steps = st;
   res.ingText = ing.map(x => x.trim()).filter(Boolean).join('\n');
   if (!res.ingText && st.length) { const found = ingredientsFromSteps(st); if (found.length) { res.ingText = found.join('\n'); res.ingFromSteps = true; } }
   res.notes = notes.join('\n');
-  let title = titleLine.replace(/^(recipe|title)\s*:\s*/i, '').replace(/[\s,(-]*(?:ready |done )?(?:in|under) (?:just |only )?\d+\s*(?:min|mins|minutes)\b\)?.*$/i, '').replace(/[\s:–—\-|]+$/, '').trim();
+  let title = titleLine.replace(/^(recipe|title)\s*:\s*/i, '').replace(/^(?:here'?s |this is )?(?:how (?:to|i) make|easy|making)\s+(?:my\s+|the\s+|a\s+)?(.+?)(?:\s+at home)?[\s!.]*$/i, (m, x) => x.charAt(0).toUpperCase() + x.slice(1)).replace(/[\s,(-]*(?:ready |done )?(?:in|under) (?:just |only )?\d+\s*(?:min|mins|minutes)\b\)?.*$/i, '').replace(/[\s:–—\-|]+$/, '').trim();
   if (title.length > 80) title = (title.split(/[.!?]\s|\s[|–—]\s/)[0] || title).slice(0, 80).trim();
   res.title = cap(title.replace(/[.!]+$/, ''));
   return res;
